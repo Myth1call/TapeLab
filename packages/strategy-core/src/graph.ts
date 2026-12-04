@@ -1,0 +1,402 @@
+import { compileCircuit } from './compiler'
+import type { CompiledCircuit } from './types'
+import { describeStrategy } from './expr'
+import type {
+  BlockParams,
+  BlockType,
+  CompareOp,
+  ConditionLeaf,
+  Expr,
+  FlowEdge,
+  FlowNode,
+  SeriesRef,
+  StrategyIR,
+} from './types'
+
+const INDICATORS = new Set<BlockType>(['rsi', 'sma', 'ema', 'macd', 'priceChange', 'volume', 'price'])
+const CONDITIONS = new Set<BlockType>(['gt', 'lt', 'crossAbove', 'crossBelow', 'eq'])
+const LOGIC = new Set<BlockType>(['and', 'or', 'not'])
+
+const CONDITION_OP: Record<string, CompareOp> = {
+  gt: 'GREATER_THAN',
+  lt: 'LESS_THAN',
+  crossAbove: 'CROSSES_ABOVE',
+  crossBelow: 'CROSSES_BELOW',
+  eq: 'EQUALS',
+}
+
+export function defaultParams(type: BlockType): BlockParams {
+  switch (type) {
+    case 'rsi':
+      return { period: 14, operator: 'LESS_THAN', value: 30 }
+    case 'sma':
+      return { period: 50, operator: null }
+    case 'ema':
+      return { period: 21, operator: null }
+    case 'macd':
+      return { fast: 12, slow: 26, signalPeriod: 9, operator: null }
+    case 'priceChange':
+      return { period: 1, operator: 'LESS_THAN', value: -5 }
+    case 'volume':
+      return { period: 20, operator: null }
+    case 'gt':
+    case 'lt':
+    case 'eq':
+      return { value: 0 }
+    default:
+      return {}
+  }
+}
+
+export function blockTitle(type: BlockType): string {
+  const titles: Record<BlockType, string> = {
+    rsi: 'RSI',
+    sma: 'SMA',
+    ema: 'EMA',
+    macd: 'MACD',
+    priceChange: 'Price Change',
+    volume: 'Volume',
+    price: 'Price',
+    gt: 'Greater Than',
+    lt: 'Less Than',
+    crossAbove: 'Crosses Above',
+    crossBelow: 'Crosses Below',
+    eq: 'Equals',
+    and: 'AND',
+    or: 'OR',
+    not: 'NOT',
+    buy: 'BUY',
+    sell: 'SELL',
+    hold: 'HOLD',
+  }
+  return titles[type]
+}
+
+export function blockSubtitle(type: BlockType, data: BlockParams): string {
+  if (INDICATORS.has(type) && type !== 'price') {
+    const head =
+      type === 'macd'
+        ? `${data.fast ?? 12}/${data.slow ?? 26}/${data.signalPeriod ?? 9}`
+        : `${data.period ?? ''}`
+    if (data.operator) return `${head} ${opSymbol(data.operator)} ${data.value ?? 0}`
+    return head
+  }
+  if (CONDITIONS.has(type) && type !== 'crossAbove' && type !== 'crossBelow' && data.value != null) {
+    return `B or ${data.value}`
+  }
+  return ''
+}
+
+function opSymbol(op: CompareOp): string {
+  if (op === 'GREATER_THAN') return '>'
+  if (op === 'LESS_THAN') return '<'
+  if (op === 'EQUALS') return '='
+  if (op === 'CROSSES_ABOVE') return 'crosses above'
+  return 'crosses below'
+}
+
+export function outputKind(node: FlowNode): 'series' | 'bool' | 'none' {
+  if (node.type === 'buy' || node.type === 'sell' || node.type === 'hold') return 'none'
+  if (CONDITIONS.has(node.type) || LOGIC.has(node.type)) return 'bool'
+  if (node.type === 'price') return 'series'
+  return node.data.operator ? 'bool' : 'series'
+}
+
+export function connectionError(
+  source: FlowNode,
+  target: FlowNode,
+  targetHandle: string | null,
+  existing: FlowEdge[],
+): string | null {
+  if (source.id === target.id) return 'A block cannot connect to itself'
+  const produced = outputKind(source)
+  if (produced === 'none') return `${blockTitle(source.type)} has no output`
+  const handle = targetHandle ?? ''
+  const expected = expectedInput(target, handle)
+  if (!expected) return `${blockTitle(target.type)} does not accept that connection`
+  if (produced !== expected) {
+    return produced === 'series'
+      ? 'A price series has to go into a comparison. Turn on a threshold, or use Greater / Less / Cross.'
+      : 'This input expects a price series, not a true/false signal'
+  }
+  const sameHandle = existing.filter((edge) => edge.target === target.id && (edge.targetHandle ?? '') === handle)
+  const allowsMany = (target.type === 'and' || target.type === 'or') && handle === 'in'
+  if (!allowsMany && sameHandle.length > 0) return `${blockTitle(target.type)} already has that input connected`
+  return null
+}
+
+function expectedInput(target: FlowNode, handle: string): 'series' | 'bool' | null {
+  if (CONDITIONS.has(target.type)) return handle === 'a' || handle === 'b' ? 'series' : null
+  if (target.type === 'and' || target.type === 'or' || target.type === 'not') return handle === 'in' ? 'bool' : null
+  if (target.type === 'buy' || target.type === 'sell' || target.type === 'hold') return handle === 'in' ? 'bool' : null
+  return null
+}
+
+export interface CompileSuccess {
+  ok: true
+  ir: StrategyIR
+  circuit: CompiledCircuit
+  summary: string[]
+  warnings: string[]
+}
+
+export interface CompileFailure {
+  ok: false
+  errors: string[]
+  warnings: string[]
+}
+
+export type CompileResult = CompileSuccess | CompileFailure
+
+export function compileGraph(nodes: FlowNode[], edges: FlowEdge[], name: string): CompileResult {
+  const errors: string[] = []
+  const warnings: string[] = []
+  const byId = new Map<string, FlowNode>()
+  for (const node of nodes) {
+    if (byId.has(node.id)) errors.push('Duplicate block id')
+    byId.set(node.id, node)
+  }
+  const buys = nodes.filter((node) => node.type === 'buy')
+  const sells = nodes.filter((node) => node.type === 'sell')
+  if (buys.length === 0 && sells.length === 0) errors.push('Add a BUY or SELL block.')
+  if (buys.length > 1) errors.push('Use one BUY block. Combine conditions with AND or OR.')
+  if (sells.length > 1) errors.push('Use one SELL block. Combine conditions with AND or OR.')
+  if (nodes.some((node) => node.type === 'hold')) {
+    warnings.push('HOLD is what the strategy does when neither BUY nor SELL fires. The HOLD block is not part of the circuit.')
+  }
+
+  for (const edge of edges) {
+    const source = byId.get(edge.source)
+    const target = byId.get(edge.target)
+    if (!source || !target) {
+      errors.push('A connection points at a missing block.')
+      continue
+    }
+    const message = connectionError(source, target, edge.targetHandle ?? null, edges.filter((item) => item.id !== edge.id))
+    if (message) errors.push(message)
+  }
+
+  if (errors.length > 0) return { ok: false, errors: unique(errors), warnings }
+
+  const visiting = new Set<string>()
+  const buildExpr = (node: FlowNode): Expr | null => {
+    if (visiting.has(node.id)) {
+      errors.push('The strategy contains a cycle.')
+      return null
+    }
+    visiting.add(node.id)
+    try {
+      if (INDICATORS.has(node.type)) {
+        if (!node.data.operator) {
+          errors.push(`${blockTitle(node.type)} outputs a series. Connect it to a comparison, or set an operator and a threshold.`)
+          return null
+        }
+        if (node.data.value == null || Number.isNaN(node.data.value)) {
+          errors.push(`${blockTitle(node.type)} needs a threshold value.`)
+          return null
+        }
+        const left = seriesFrom(node, errors)
+        return { type: 'condition', left, operator: node.data.operator, right: { type: 'number', value: node.data.value } }
+      }
+      if (CONDITIONS.has(node.type)) return conditionFrom(node, byId, edges, errors)
+      if (node.type === 'and' || node.type === 'or' || node.type === 'not') {
+        const inputs = incoming(edges, node.id, 'in')
+          .map((edge) => byId.get(edge.source))
+          .filter((item): item is FlowNode => Boolean(item))
+          .map((item) => buildExpr(item))
+        if (node.type === 'not' && inputs.length !== 1) errors.push('NOT needs exactly one input.')
+        if ((node.type === 'and' || node.type === 'or') && inputs.length < 2) errors.push(`${blockTitle(node.type)} needs at least two inputs.`)
+        if (inputs.some((input) => input == null)) return null
+        const kind = node.type === 'and' ? 'AND' : node.type === 'or' ? 'OR' : 'NOT'
+        return { type: kind, inputs: inputs as Expr[] }
+      }
+      errors.push('An action block cannot be used as an input.')
+      return null
+    } finally {
+      visiting.delete(node.id)
+    }
+  }
+
+  const entryExpr = buys[0] ? exprFromAction(buys[0], byId, edges, errors, buildExpr) : null
+  const exitExpr = sells[0] ? exprFromAction(sells[0], byId, edges, errors, buildExpr) : null
+  if (errors.length > 0 || (!entryExpr && !exitExpr)) {
+    if (!entryExpr && !exitExpr && errors.length === 0) errors.push('BUY and SELL need a connected condition.')
+    return { ok: false, errors: unique(errors), warnings }
+  }
+
+  const ir: StrategyIR = {
+    version: 1,
+    name: name.trim() || 'Untitled strategy',
+    entry: entryExpr ? { action: 'BUY', expr: entryExpr } : null,
+    exit: exitExpr ? { action: 'SELL', expr: exitExpr } : null,
+  }
+  try {
+    const circuit = compileCircuit(ir)
+    return { ok: true, ir, circuit, summary: describeStrategy(ir), warnings }
+  } catch (error) {
+    errors.push(error instanceof Error ? error.message : 'Could not compile the circuit')
+    return { ok: false, errors: unique(errors), warnings }
+  }
+}
+
+function exprFromAction(
+  action: FlowNode,
+  byId: Map<string, FlowNode>,
+  edges: FlowEdge[],
+  errors: string[],
+  buildExpr: (node: FlowNode) => Expr | null,
+): Expr | null {
+  const links = incoming(edges, action.id, 'in')
+  if (links.length !== 1) {
+    errors.push(`${blockTitle(action.type)} needs exactly one input.`)
+    return null
+  }
+  const source = byId.get(links[0].source)
+  if (!source) {
+    errors.push(`${blockTitle(action.type)} input is missing.`)
+    return null
+  }
+  return buildExpr(source)
+}
+
+function conditionFrom(
+  node: FlowNode,
+  byId: Map<string, FlowNode>,
+  edges: FlowEdge[],
+  errors: string[],
+): ConditionLeaf | null {
+  const operator = CONDITION_OP[node.type]
+  const aLinks = incoming(edges, node.id, 'a')
+  const bLinks = incoming(edges, node.id, 'b')
+  if (aLinks.length !== 1) {
+    errors.push(`${blockTitle(node.type)} needs a series on input A.`)
+    return null
+  }
+  const leftNode = byId.get(aLinks[0].source)
+  if (!leftNode || outputKind(leftNode) !== 'series') {
+    errors.push(`${blockTitle(node.type)} input A must be a price series.`)
+    return null
+  }
+  const left = seriesFrom(leftNode, errors)
+  if (bLinks.length > 1) {
+    errors.push(`${blockTitle(node.type)} has more than one series on input B.`)
+    return null
+  }
+  if (bLinks.length === 1) {
+    const rightNode = byId.get(bLinks[0].source)
+    if (!rightNode || outputKind(rightNode) !== 'series') {
+      errors.push(`${blockTitle(node.type)} input B must be a price series.`)
+      return null
+    }
+    return { type: 'condition', left, operator, right: { type: 'series', series: seriesFrom(rightNode, errors) } }
+  }
+  if (operator === 'CROSSES_ABOVE' || operator === 'CROSSES_BELOW') {
+    errors.push(`${blockTitle(node.type)} needs two series.`)
+    return null
+  }
+  if (node.data.value == null || Number.isNaN(Number(node.data.value))) {
+    errors.push(`${blockTitle(node.type)} needs a threshold, or a second series.`)
+    return null
+  }
+  return { type: 'condition', left, operator, right: { type: 'number', value: Number(node.data.value) } }
+}
+
+function seriesFrom(node: FlowNode, errors: string[]): SeriesRef {
+  const data = node.data
+  switch (node.type) {
+    case 'rsi': {
+      const period = finite(data.period, 14)
+      if (period < 2) errors.push('RSI period must be at least 2.')
+      return { indicator: 'RSI', period }
+    }
+    case 'sma': {
+      const period = finite(data.period, 50)
+      if (period < 1) errors.push('SMA period must be at least 1.')
+      return { indicator: 'SMA', period }
+    }
+    case 'ema': {
+      const period = finite(data.period, 21)
+      if (period < 1) errors.push('EMA period must be at least 1.')
+      return { indicator: 'EMA', period }
+    }
+    case 'priceChange': {
+      const period = finite(data.period, 1)
+      if (period < 1) errors.push('Price change period must be at least 1.')
+      return { indicator: 'PRICE_CHANGE', period }
+    }
+    case 'volume': {
+      const period = finite(data.period, 1)
+      if (period < 1) errors.push('Volume period must be at least 1.')
+      return { indicator: 'VOLUME', period }
+    }
+    case 'macd': {
+      const fast = finite(data.fast, 12)
+      const slow = finite(data.slow, 26)
+      const signal = finite(data.signalPeriod, 9)
+      if (fast < 1 || slow < 1 || signal < 1) errors.push('MACD periods must be at least 1.')
+      if (fast >= slow) errors.push('MACD fast period must be shorter than the slow period.')
+      return { indicator: 'MACD', fast, slow, signal }
+    }
+    case 'price':
+      return { indicator: 'PRICE' }
+    default:
+      errors.push(`${blockTitle(node.type)} is not a series.`)
+      return { indicator: 'PRICE' }
+  }
+}
+
+function incoming(edges: FlowEdge[], nodeId: string, handle: string): FlowEdge[] {
+  return edges
+    .filter((edge) => edge.target === nodeId && (edge.targetHandle ?? '') === handle)
+    .slice()
+    .sort((a, b) => a.id.localeCompare(b.id))
+}
+
+function finite(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback
+}
+
+function unique(items: string[]): string[] {
+  return [...new Set(items)]
+}
+
+export const BLOCK_CATALOG: { category: string; blocks: { type: BlockType; hint: string }[] }[] = [
+  {
+    category: 'Indicators',
+    blocks: [
+      { type: 'rsi', hint: 'Relative strength' },
+      { type: 'sma', hint: 'Simple moving average' },
+      { type: 'ema', hint: 'Exponential moving average' },
+      { type: 'macd', hint: 'Histogram vs zero or a level' },
+      { type: 'priceChange', hint: 'Percent move' },
+      { type: 'volume', hint: 'Base volume or its average' },
+      { type: 'price', hint: 'Candle close' },
+    ],
+  },
+  {
+    category: 'Conditions',
+    blocks: [
+      { type: 'gt', hint: 'A > B, or A > value' },
+      { type: 'lt', hint: 'A < B, or A < value' },
+      { type: 'crossAbove', hint: 'A crosses above B' },
+      { type: 'crossBelow', hint: 'A crosses below B' },
+      { type: 'eq', hint: 'A equals B, within tolerance' },
+    ],
+  },
+  {
+    category: 'Logic',
+    blocks: [
+      { type: 'and', hint: 'Every input is true' },
+      { type: 'or', hint: 'Any input is true' },
+      { type: 'not', hint: 'Inverts one signal' },
+    ],
+  },
+  {
+    category: 'Actions',
+    blocks: [
+      { type: 'buy', hint: 'Open a long next bar' },
+      { type: 'sell', hint: 'Close the long next bar' },
+      { type: 'hold', hint: 'Default. Not wired into the circuit' },
+    ],
+  },
+]

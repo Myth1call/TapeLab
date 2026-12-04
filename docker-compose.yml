@@ -1,0 +1,19 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: tapelab
+      POSTGRES_PASSWORD: tapelab
+      POSTGRES_DB: tapelab
+    ports:
+      - "54329:5432"
+    volumes:
+      - tapelab_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tapelab -d tapelab"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  tapelab_pg:

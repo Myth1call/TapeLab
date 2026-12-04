@@ -1,0 +1,24 @@
+{
+  "name": "tapelab",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Visual trading strategy backtester with TapeOut circuit execution on X Layer.",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -n api,web -c cyan,amber \"npm run dev -w @tapelab/api\" \"npm run dev -w @tapelab/web\"",
+    "dev:bun": "concurrently -n api,web -c cyan,amber \"npm run dev:bun -w @tapelab/api\" \"npm run dev -w @tapelab/web\"",
+    "build": "npm run build -w @tapelab/web",
+    "test": "vitest run",
+    "typecheck": "tsc -p packages/strategy-core/tsconfig.json --noEmit && tsc -p packages/tapeout/tsconfig.json --noEmit && tsc -p apps/api/tsconfig.json --noEmit && tsc -p apps/web/tsconfig.json --noEmit",
+    "db:migrate": "npm run db:migrate -w @tapelab/api",
+    "db:push": "npm run db:push -w @tapelab/api"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
+  }
+}

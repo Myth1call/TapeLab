@@ -1,0 +1,199 @@
+export const INTERVALS = ['15m', '1h', '4h', '1d'] as const
+export type Interval = (typeof INTERVALS)[number]
+
+export const BLOCK_TYPES = [
+  'rsi',
+  'sma',
+  'ema',
+  'macd',
+  'priceChange',
+  'volume',
+  'price',
+  'gt',
+  'lt',
+  'crossAbove',
+  'crossBelow',
+  'eq',
+  'and',
+  'or',
+  'not',
+  'buy',
+  'sell',
+  'hold',
+] as const
+
+export type BlockType = (typeof BLOCK_TYPES)[number]
+
+export type CompareOp =
+  | 'GREATER_THAN'
+  | 'LESS_THAN'
+  | 'CROSSES_ABOVE'
+  | 'CROSSES_BELOW'
+  | 'EQUALS'
+
+export type IndicatorKind =
+  | 'RSI'
+  | 'SMA'
+  | 'EMA'
+  | 'MACD'
+  | 'PRICE_CHANGE'
+  | 'VOLUME'
+  | 'PRICE'
+
+export interface SeriesRef {
+  indicator: IndicatorKind
+  period?: number
+  fast?: number
+  slow?: number
+  signal?: number
+}
+
+export interface ConditionLeaf {
+  type: 'condition'
+  left: SeriesRef
+  operator: CompareOp
+  right: { type: 'number'; value: number } | { type: 'series'; series: SeriesRef }
+}
+
+export interface LogicExpr {
+  type: 'AND' | 'OR' | 'NOT'
+  inputs: Expr[]
+}
+
+export type Expr = ConditionLeaf | LogicExpr
+
+export interface StrategyIR {
+  version: 1
+  name: string
+  entry: { action: 'BUY'; expr: Expr } | null
+  exit: { action: 'SELL'; expr: Expr } | null
+}
+
+export interface BlockParams {
+  period?: number
+  fast?: number
+  slow?: number
+  signalPeriod?: number
+  operator?: CompareOp | null
+  value?: number
+}
+
+export interface FlowNode {
+  id: string
+  type: BlockType
+  position: { x: number; y: number }
+  data: BlockParams
+}
+
+export interface FlowEdge {
+  id: string
+  source: string
+  target: string
+  sourceHandle?: string | null
+  targetHandle?: string | null
+}
+
+export interface StrategyGraph {
+  nodes: FlowNode[]
+  edges: FlowEdge[]
+}
+
+export interface StrategySettings {
+  symbol: string
+  interval: Interval
+  initialCapital: number
+  feeRate: number
+  positionSize: number
+  lookbackDays: number
+  startTime?: number | null
+  endTime?: number | null
+}
+
+export interface Candle {
+  time: number
+  open: number
+  high: number
+  low: number
+  close: number
+  volume: number
+}
+
+export type Decision = 'BUY' | 'SELL' | 'HOLD'
+
+export interface CompiledCircuit {
+  netlist: Uint8Array
+  netlistHex: string
+  nIn: number
+  nOut: 2
+  gateCount: number
+  leaves: ConditionLeaf[]
+}
+
+export const LIMITS = {
+  maxCandles: 3000,
+  maxTapeoutCandles: 1500,
+} as const
+
+export const DEFAULT_SETTINGS: StrategySettings = {
+  symbol: 'BTCUSDT',
+  interval: '1h',
+  initialCapital: 1000,
+  feeRate: 0.001,
+  positionSize: 1,
+  lookbackDays: 30,
+  startTime: null,
+  endTime: null,
+}
+
+export interface ClosedTrade {
+  entryTime: number
+  entryPrice: number
+  exitTime: number
+  exitPrice: number
+  quantity: number
+  entryFee: number
+  exitFee: number
+  pnl: number
+  pnlPct: number
+}
+
+export interface OpenPosition {
+  entryTime: number
+  entryPrice: number
+  quantity: number
+  markPrice: number
+  unrealizedPnl: number
+}
+
+export interface EquityPoint {
+  time: number
+  value: number
+}
+
+export interface FillMarker {
+  time: number
+  side: 'BUY' | 'SELL'
+  price: number
+}
+
+export interface BacktestMetrics {
+  initialCapital: number
+  finalCapital: number
+  netProfit: number
+  totalReturnPct: number
+  maxDrawdownPct: number
+  totalTrades: number
+  winningTrades: number
+  losingTrades: number
+  winRatePct: number
+  profitFactor: number | null
+  totalFees: number
+  openPosition: OpenPosition | null
+}
+
+export interface BacktestSimulation {
+  metrics: BacktestMetrics
+  trades: ClosedTrade[]
+  equity: EquityPoint[]
+  fills: FillMarker[]
+}

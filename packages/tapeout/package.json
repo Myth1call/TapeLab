@@ -1,0 +1,15 @@
+{
+  "name": "@tapelab/tapeout",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./abi": "./src/abi.ts",
+    "./chain": "./src/constants.ts"
+  },
+  "dependencies": {
+    "@tapelab/strategy-core": "*",
+    "viem": "^2.23.2"
+  }
+}

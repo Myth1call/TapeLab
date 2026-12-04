@@ -1,0 +1,6 @@
+{
+  "name": "@tapelab/contracts",
+  "version": "0.1.0",
+  "private": true,
+  "description": "TAP-02 processor interface only. TapeLab does not deploy a substitute processor."
+}

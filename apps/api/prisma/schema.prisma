@@ -1,0 +1,45 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Strategy {
+  id               String     @id @default(cuid())
+  name             String
+  ir               Json
+  graph            Json
+  settings         Json
+  summary          Json
+  netlist          String
+  nIn              Int
+  nOut             Int
+  gateCount        Int
+  circuitId        String?
+  processorAddress String?
+  chainId          Int?
+  createdAt        DateTime   @default(now())
+  updatedAt        DateTime   @updatedAt
+  backtests        Backtest[]
+}
+
+model Backtest {
+  id         String   @id @default(cuid())
+  strategyId String
+  strategy   Strategy @relation(fields: [strategyId], references: [id], onDelete: Cascade)
+  mode       String
+  metrics    Json
+  trades     Json
+  equity     Json
+  candles    Json
+  fills      Json
+  execution  Json
+  summary    Json
+  createdAt  DateTime @default(now())
+
+  @@index([strategyId])
+  @@index([createdAt])
+}

@@ -1,0 +1,104 @@
+import {
+  DEFAULT_SETTINGS,
+  type BlockParams,
+  type BlockType,
+  type StrategySettings,
+  rsiMeanReversionGraph,
+} from '@tapelab/strategy-core'
+import { applyEdgeChanges, applyNodeChanges, type Edge, type Node, type OnEdgesChange, type OnNodesChange } from '@xyflow/react'
+import { create } from 'zustand'
+import type { StrategyRecord } from '@/lib/api'
+
+export type StrategyFlowNode = {
+  id: string
+  type: BlockType
+  position: { x: number; y: number }
+  data: BlockParams
+  selected?: boolean
+  dragging?: boolean
+}
+
+interface BuilderState {
+  strategyId: string | null
+  name: string
+  nodes: StrategyFlowNode[]
+  edges: Edge[]
+  settings: StrategySettings
+  processorAddress: string
+  circuitId: string | null
+  onNodesChange: (changes: Parameters<OnNodesChange>[0]) => void
+  onEdgesChange: OnEdgesChange
+  setName: (name: string) => void
+  setSettings: (patch: Partial<StrategySettings>) => void
+  setProcessorAddress: (value: string) => void
+  addNode: (node: StrategyFlowNode) => void
+  updateNodeData: (id: string, patch: Partial<BlockParams>) => void
+  connect: (edge: Edge) => void
+  load: (strategy: StrategyRecord) => void
+  loadExample: () => void
+  reset: () => void
+  removeSelected: () => void
+}
+
+export const useBuilderStore = create<BuilderState>((set) => ({
+  strategyId: null,
+  name: 'Untitled strategy',
+  nodes: [],
+  edges: [],
+  settings: DEFAULT_SETTINGS,
+  processorAddress: '',
+  circuitId: null,
+  onNodesChange: (changes) =>
+    set((state) => ({
+      nodes: applyNodeChanges(changes as unknown as Parameters<typeof applyNodeChanges>[0], state.nodes as unknown as Node[]) as StrategyFlowNode[],
+    })),
+  onEdgesChange: (changes) => set((state) => ({ edges: applyEdgeChanges(changes, state.edges) })),
+  setName: (name) => set({ name }),
+  setSettings: (patch) => set((state) => ({ settings: { ...state.settings, ...patch } })),
+  setProcessorAddress: (processorAddress) => set({ processorAddress }),
+  addNode: (node) => set((state) => ({ nodes: [...state.nodes, node] })),
+  updateNodeData: (id, patch) =>
+    set((state) => ({
+      nodes: state.nodes.map((node) => (node.id === id ? { ...node, data: { ...node.data, ...patch } } : node)),
+    })),
+  connect: (edge) => set((state) => ({ edges: [...state.edges, edge] })),
+  load: (strategy) => {
+    const graph = strategy.graph as { nodes: StrategyFlowNode[]; edges: Edge[] }
+    set({
+      strategyId: strategy.id,
+      name: strategy.name,
+      nodes: graph.nodes ?? [],
+      edges: graph.edges ?? [],
+      settings: strategy.settings,
+      processorAddress: strategy.processorAddress ?? '',
+      circuitId: strategy.circuitId,
+    })
+  },
+  loadExample: () => {
+    const graph = rsiMeanReversionGraph()
+    set({
+      strategyId: null,
+      name: 'RSI Mean Reversion',
+      nodes: graph.nodes.map((node) => ({ ...node, data: node.data })),
+      edges: graph.edges,
+      circuitId: null,
+      processorAddress: '',
+      settings: DEFAULT_SETTINGS,
+    })
+  },
+  reset: () =>
+    set({
+      strategyId: null,
+      name: 'Untitled strategy',
+      nodes: [],
+      edges: [],
+      settings: DEFAULT_SETTINGS,
+      processorAddress: '',
+      circuitId: null,
+    }),
+  removeSelected: () =>
+    set((state) => ({
+      nodes: state.nodes.filter((node) => !node.selected),
+      edges: state.edges.filter((edge) => !edge.selected),
+    })),
+}))

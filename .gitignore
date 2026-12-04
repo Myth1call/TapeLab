@@ -1,0 +1,14 @@
+node_modules
+dist
+.turbo
+.env
+.env.local
+apps/api/.env
+apps/web/.env
+*.log
+coverage
+.prisma
+apps/api/prisma/dev.db
+out
+cache
+broadcast
