@@ -172,6 +172,8 @@ export interface BacktestDetail {
     startTime: number
     endTime: number
     settings: StrategySettings
+    buySize?: string
+    sellSize?: string
     txHash: string | null
   }
   strategy: StrategyRecord

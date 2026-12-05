@@ -9,6 +9,7 @@ export const BLOCK_TYPES = [
   'priceChange',
   'volume',
   'price',
+  'pnl',
   'gt',
   'lt',
   'crossAbove',
@@ -56,18 +57,38 @@ export interface ConditionLeaf {
   right: { type: 'number'; value: number } | { type: 'series'; series: SeriesRef }
 }
 
+export interface PnlLeaf {
+  type: 'pnl'
+  scope: 'position' | 'lot'
+  percent: number
+}
+
+export type Leaf = ConditionLeaf | PnlLeaf
+
 export interface LogicExpr {
   type: 'AND' | 'OR' | 'NOT'
   inputs: Expr[]
 }
 
-export type Expr = ConditionLeaf | LogicExpr
+export type Expr = ConditionLeaf | PnlLeaf | LogicExpr
+
+export type SizeMode = 'percent' | 'quote'
+
+export interface OrderSize {
+  sizeMode: SizeMode
+  size: number
+}
+
+export interface OrderRepeat {
+  repeat: boolean
+  repeatLimit?: number
+}
 
 export interface StrategyIR {
   version: 1
   name: string
-  entry: { action: 'BUY'; expr: Expr } | null
-  exit: { action: 'SELL'; expr: Expr } | null
+  entry: ({ action: 'BUY'; expr: Expr } & Partial<OrderSize> & Partial<OrderRepeat>) | null
+  exit: ({ action: 'SELL'; expr: Expr } & Partial<OrderSize> & Partial<OrderRepeat>) | null
 }
 
 export interface BlockParams {
@@ -78,6 +99,11 @@ export interface BlockParams {
   operator?: CompareOp | null
   value?: number
   interval?: Interval
+  sizeMode?: SizeMode
+  size?: number
+  repeat?: boolean
+  repeatLimit?: number | null
+  pnlScope?: 'position' | 'lot'
 }
 
 export interface FlowNode {
@@ -120,6 +146,11 @@ export interface Candle {
   volume: number
 }
 
+export interface FillSize {
+  mode: SizeMode
+  value: number
+}
+
 export interface CandleBook {
   byInterval?: Partial<Record<Interval, Candle[]>>
   clockInterval?: Interval
@@ -133,7 +164,7 @@ export interface CompiledCircuit {
   nIn: number
   nOut: 2
   gateCount: number
-  leaves: ConditionLeaf[]
+  leaves: Leaf[]
 }
 
 export const LIMITS = {

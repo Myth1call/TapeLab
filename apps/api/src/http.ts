@@ -25,6 +25,11 @@ export const graphSchema = z.object({
       operator: z.enum(['GREATER_THAN', 'LESS_THAN', 'CROSSES_ABOVE', 'CROSSES_BELOW', 'EQUALS']).nullable().optional(),
       value: z.number().optional(),
       interval: z.enum(INTERVALS).optional(),
+      sizeMode: z.enum(['percent', 'quote']).optional(),
+      size: z.number().optional(),
+      repeat: z.boolean().optional(),
+      repeatLimit: z.number().int().positive().nullable().optional(),
+      pnlScope: z.enum(['position', 'lot']).optional(),
     }),
   })).max(80),
   edges: z.array(z.object({

@@ -53,7 +53,7 @@ export function ResultsPage() {
             {tab === 'equity' && <EquityChart points={run.equity} />}
             {tab === 'strategy' && (
               <div className="space-y-2 py-2 text-xs text-mist">
-                <p>{(run.execution.settings.feeRate * 100).toLocaleString()}% · {(run.execution.settings.positionSize * 100).toLocaleString()}% · {formatNumber(run.execution.settings.initialCapital)} USDT</p>
+                <p>{(run.execution.settings.feeRate * 100).toLocaleString()}% · buy {run.execution.buySize ?? `${(run.execution.settings.positionSize * 100).toLocaleString()}%`} · sell {run.execution.sellSize ?? '100%'} · {formatNumber(run.execution.settings.initialCapital)} USDT</p>
                 <p className="font-mono">{run.execution.gateCount} NAND · {run.execution.nIn} in · {run.execution.nOut} out</p>
                 <p>Processor {run.execution.processor ? shortAddress(run.execution.processor) : '—'} · circuit {run.execution.circuitId ?? '—'} · block {run.execution.blockNumber ?? '—'} · eval {run.execution.evalCalls}</p>
               </div>

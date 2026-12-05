@@ -9,6 +9,7 @@ import {
   type BlockType,
   type CompareOp,
   type Interval,
+  type SizeMode,
   type FlowEdge,
   type FlowNode,
 } from '@tapelab/strategy-core'
@@ -226,8 +227,15 @@ function BuilderWorkspace() {
           ))}
         </select>
         <span className="text-mist">/</span>
+        <Input
+          aria-label="Strategy name"
+          className="h-7 max-w-[220px] px-2"
+          value={store.name}
+          onChange={(event) => store.setName(event.target.value)}
+        />
         <select
-          className="h-7 max-w-[240px] rounded-md border border-ink-700 bg-black px-2 text-sm text-white outline-none focus:border-white"
+          aria-label="Open strategy"
+          className="h-7 max-w-[180px] rounded-md border border-ink-700 bg-black px-2 text-sm text-white outline-none focus:border-white"
           value={id ?? ''}
           onChange={(event) => openStrategy(event.target.value)}
         >
@@ -239,6 +247,7 @@ function BuilderWorkspace() {
             <option value={id}>{store.name}</option>
           )}
         </select>
+        <button className="text-xs text-mist hover:text-white" onClick={() => store.loadExample()}>Example</button>
         <div className="ml-auto text-xs">
           {compiled.ok ? (
             <span className="text-buy">{compiled.circuit.gateCount} NAND</span>
@@ -376,8 +385,8 @@ function BlockSettings({ node }: { node: StrategyFlowNode }) {
   const data = node.data
   const series = ['rsi', 'sma', 'ema', 'priceChange', 'volume', 'macd', 'price'].includes(node.type)
   const indicator = ['rsi', 'sma', 'ema', 'priceChange', 'volume', 'macd'].includes(node.type)
-  const comparable = indicator
-  const threshold = ['gt', 'lt', 'eq'].includes(node.type) || Boolean(data.operator)
+  const comparable = ['rsi', 'sma', 'ema', 'volume', 'macd'].includes(node.type)
+  const threshold = ['gt', 'lt', 'eq'].includes(node.type) || (Boolean(data.operator) && node.type !== 'priceChange')
   const interval = data.interval ?? fallback
   return (
     <div className="space-y-3">
@@ -413,6 +422,18 @@ function BlockSettings({ node }: { node: StrategyFlowNode }) {
           onChange={(period) => update(node.id, { period })}
         />
       )}
+      {node.type === 'priceChange' && (
+        <PriceMoveFields
+          rise={data.operator === 'GREATER_THAN'}
+          percent={Math.abs(data.value ?? 5)}
+          onChange={(rise, percent) =>
+            update(node.id, {
+              operator: rise ? 'GREATER_THAN' : 'LESS_THAN',
+              value: rise ? Math.abs(percent) : -Math.abs(percent),
+            })
+          }
+        />
+      )}
       {comparable && (
         <label className="block text-xs text-mist">
           Operator
@@ -430,12 +451,150 @@ function BlockSettings({ node }: { node: StrategyFlowNode }) {
       )}
       {threshold && (
         <NumberField
-          label={node.type === 'priceChange' ? 'Value (%)' : 'Value'}
+          label="Value"
           value={data.value ?? 0}
           onChange={(value) => update(node.id, { value })}
           step="0.1"
         />
       )}
+      {node.type === 'pnl' && (
+        <div className="text-xs text-mist">
+          Scope
+          <div className="mt-1 flex gap-3">
+            <button
+              className={(data.pnlScope ?? 'position') === 'position' ? 'text-white' : 'text-mist hover:text-white'}
+              onClick={() => update(node.id, { pnlScope: 'position' })}
+            >
+              Position
+            </button>
+            <button
+              className={data.pnlScope === 'lot' ? 'text-white' : 'text-mist hover:text-white'}
+              onClick={() => update(node.id, { pnlScope: 'lot' })}
+            >
+              Lot
+            </button>
+          </div>
+          <NumberField
+            label="Percent"
+            value={Math.abs(data.value ?? 5)}
+            step="0.1"
+            onChange={(value) => update(node.id, { value: Math.abs(value) })}
+          />
+        </div>
+      )}
+      {(node.type === 'buy' || node.type === 'sell') && (
+        <>
+          <OrderSizeFields
+            mode={data.sizeMode ?? 'percent'}
+            size={data.size ?? 100}
+            onChange={(patch) => update(node.id, patch)}
+          />
+          <RepeatFields
+            repeat={node.type === 'sell' ? data.repeat !== false : data.repeat === true}
+            limit={data.repeatLimit}
+            onRepeat={(repeat) => update(node.id, { repeat })}
+            onLimit={(repeatLimit) => update(node.id, { repeatLimit })}
+          />
+        </>
+      )}
+    </div>
+  )
+}
+
+function PriceMoveFields({
+  rise,
+  percent,
+  onChange,
+}: {
+  rise: boolean
+  percent: number
+  onChange: (rise: boolean, percent: number) => void
+}) {
+  return (
+    <div className="text-xs text-mist">
+      Move
+      <div className="mt-1 flex gap-3">
+        <button className={rise ? 'text-white' : 'text-mist hover:text-white'} onClick={() => onChange(true, percent || 5)}>Rise</button>
+        <button className={!rise ? 'text-white' : 'text-mist hover:text-white'} onClick={() => onChange(false, percent || 5)}>Fall</button>
+      </div>
+      <NumberField label="Percent" value={percent} step="0.1" onChange={(next) => onChange(rise, Math.abs(next))} />
+    </div>
+  )
+}
+
+function OrderSizeFields({
+  mode,
+  size,
+  onChange,
+}: {
+  mode: SizeMode
+  size: number
+  onChange: (patch: { sizeMode: SizeMode; size: number }) => void
+}) {
+  return (
+    <div className="text-xs text-mist">
+      Size
+      <div className="mt-1 flex gap-3">
+        <button className={mode === 'percent' ? 'text-white' : 'text-mist hover:text-white'} onClick={() => onChange({ sizeMode: 'percent', size: mode === 'percent' ? size : 100 })}>%</button>
+        <button className={mode === 'quote' ? 'text-white' : 'text-mist hover:text-white'} onClick={() => onChange({ sizeMode: 'quote', size: mode === 'quote' ? size : 100 })}>USDT</button>
+      </div>
+      {mode === 'percent' && (
+        <div className="mt-2 grid grid-cols-4 gap-1">
+          {[25, 50, 75, 100].map((pct) => (
+            <button
+              key={pct}
+              type="button"
+              className={`h-7 w-full rounded-md border text-xs ${size === pct ? 'border-white text-white' : 'border-ink-700 text-mist hover:text-white'}`}
+              onClick={() => onChange({ sizeMode: 'percent', size: pct })}
+            >
+              {pct}%
+            </button>
+          ))}
+        </div>
+      )}
+      <NumberField label={mode === 'percent' ? 'Percent' : 'USDT'} value={size} step={mode === 'percent' ? '1' : '0.01'} onChange={(next) => onChange({ sizeMode: mode, size: next })} />
+    </div>
+  )
+}
+
+function RepeatFields({
+  repeat,
+  limit,
+  onRepeat,
+  onLimit,
+}: {
+  repeat: boolean
+  limit: number | null | undefined
+  onRepeat: (repeat: boolean) => void
+  onLimit: (limit: number | null) => void
+}) {
+  return (
+    <div className="text-xs text-mist">
+      Repeat
+      <div className="mt-1 flex gap-3">
+        <button className={!repeat ? 'text-white' : 'text-mist hover:text-white'} onClick={() => onRepeat(false)}>Once</button>
+        <button className={repeat ? 'text-white' : 'text-mist hover:text-white'} onClick={() => onRepeat(true)}>Each signal</button>
+      </div>
+      <label className="mt-2 block">
+        Max
+        <Input
+          className="mt-1"
+          type="number"
+          min={1}
+          step="1"
+          placeholder="∞"
+          value={limit ?? ''}
+          onChange={(event) => {
+            const raw = event.target.value
+            if (raw === '') {
+              onLimit(null)
+              return
+            }
+            const next = Math.floor(Number(raw))
+            onLimit(Number.isFinite(next) && next >= 1 ? next : null)
+          }}
+        />
+      </label>
     </div>
   )
 }
@@ -482,15 +641,11 @@ function OrderTicket({
 }) {
   const settings = useBuilderStore((state) => state.settings)
   const setSettings = useBuilderStore((state) => state.setSettings)
-  const name = useBuilderStore((state) => state.name)
-  const setName = useBuilderStore((state) => state.setName)
   const processorAddress = useBuilderStore((state) => state.processorAddress)
   const setProcessorAddress = useBuilderStore((state) => state.setProcessorAddress)
   const circuitId = useBuilderStore((state) => state.circuitId)
   const reset = useBuilderStore((state) => state.reset)
-  const loadExample = useBuilderStore((state) => state.loadExample)
   const removeSelected = useBuilderStore((state) => state.removeSelected)
-  const sizePct = round(settings.positionSize * 100)
   const [tab, setTab] = useState<'block' | 'backtest' | 'circuit'>('backtest')
   const selectedId = node?.id ?? null
   const previousId = useRef(selectedId)
@@ -510,9 +665,6 @@ function OrderTicket({
         {tab === 'block' && node && <BlockSettings node={node} />}
         {tab === 'backtest' && (
           <>
-            <Field label="Name">
-              <Input value={name} onChange={(event) => setName(event.target.value)} />
-            </Field>
             <div className="grid grid-cols-2 gap-3">
               <Field label="Capital, USDT">
                 <Input type="number" value={settings.initialCapital} onChange={(event) => setSettings({ initialCapital: Number(event.target.value) })} />
@@ -521,21 +673,6 @@ function OrderTicket({
                 <Input type="number" value={settings.lookbackDays} onChange={(event) => setSettings({ lookbackDays: Number(event.target.value), startTime: null, endTime: null })} />
               </Field>
             </div>
-            <Field label="Size">
-              <div className="mb-2 grid grid-cols-4 gap-1">
-                {[25, 50, 75, 100].map((pct) => (
-                <button
-                  key={pct}
-                  type="button"
-                  className={`h-7 w-full rounded-md border text-xs ${sizePct === pct ? 'border-white text-white' : 'border-ink-700 text-mist hover:text-white'}`}
-                  onClick={() => setSettings({ positionSize: pct / 100 })}
-                >
-                    {pct}%
-                  </button>
-                ))}
-              </div>
-              <Input type="number" value={sizePct} onChange={(event) => setSettings({ positionSize: Number(event.target.value) / 100 })} />
-            </Field>
             <Field label="Fee %">
               <Input type="number" step="0.01" value={round(settings.feeRate * 100)} onChange={(event) => setSettings({ feeRate: Number(event.target.value) / 100 })} />
             </Field>
@@ -575,7 +712,6 @@ function OrderTicket({
       <div className="shrink-0 border-t border-ink-700 p-4">
         <div className="flex items-center justify-between text-xs">
           <button className="text-white hover:text-mist" disabled={busy} onClick={onSave}>Save</button>
-          <button className="text-mist hover:text-white" onClick={loadExample}>Example</button>
           <button className="text-mist hover:text-white" onClick={removeSelected}>Delete</button>
           <button className="text-sell hover:text-white" onClick={reset}>Clear</button>
         </div>

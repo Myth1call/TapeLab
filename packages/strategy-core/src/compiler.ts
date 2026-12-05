@@ -74,7 +74,7 @@ class NetlistBuilder {
 }
 
 function compileExpr(expr: Expr, builder: NetlistBuilder, inputs: Map<string, number>): number {
-  if (expr.type === 'condition') return inputs.get(leafKey(expr)) ?? 0
+  if (expr.type === 'condition' || expr.type === 'pnl') return inputs.get(leafKey(expr)) ?? 0
   if (expr.type === 'NOT') return builder.not(compileExpr(expr.inputs[0], builder, inputs))
   return expr.inputs.slice(1).reduce((acc, input) => {
     const next = compileExpr(input, builder, inputs)

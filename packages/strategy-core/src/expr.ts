@@ -1,7 +1,8 @@
-import type { CandleBook, CompareOp, ConditionLeaf, Decision, Expr, Interval, SeriesRef, StrategyIR } from './types'
+import type { CandleBook, CompareOp, ConditionLeaf, Decision, Expr, Interval, Leaf, SeriesRef, StrategyIR } from './types'
 import { buildSeriesCache, knownIntervals, seriesKey } from './indicators'
 
-export function leafKey(leaf: ConditionLeaf): string {
+export function leafKey(leaf: Leaf): string {
+  if (leaf.type === 'pnl') return JSON.stringify({ type: 'pnl', scope: leaf.scope, percent: leaf.percent })
   return JSON.stringify({ left: leaf.left, operator: leaf.operator, right: leaf.right })
 }
 
@@ -12,16 +13,17 @@ export function seriesRefsIn(expr: Expr | null | undefined, into: SeriesRef[] = 
     if (expr.right.type === 'series') into.push(expr.right.series)
     return into
   }
+  if (expr.type === 'pnl') return into
   for (const input of expr.inputs) seriesRefsIn(input, into)
   return into
 }
 
-export function collectLeaves(ir: StrategyIR): ConditionLeaf[] {
-  const leaves: ConditionLeaf[] = []
+export function collectLeaves(ir: StrategyIR): Leaf[] {
+  const leaves: Leaf[] = []
   const seen = new Set<string>()
   const walk = (expr: Expr | null | undefined) => {
     if (!expr) return
-    if (expr.type === 'condition') {
+    if (expr.type === 'condition' || expr.type === 'pnl') {
       const key = leafKey(expr)
       if (!seen.has(key)) {
         seen.add(key)
@@ -76,7 +78,7 @@ export function leafValue(
 }
 
 export function evalExpr(expr: Expr, values: Map<string, boolean>): boolean {
-  if (expr.type === 'condition') return values.get(leafKey(expr)) ?? false
+  if (expr.type === 'condition' || expr.type === 'pnl') return values.get(leafKey(expr)) ?? false
   if (expr.type === 'NOT') return !evalExpr(expr.inputs[0], values)
   if (expr.type === 'AND') return expr.inputs.every((input) => evalExpr(input, values))
   return expr.inputs.some((input) => evalExpr(input, values))
@@ -102,12 +104,17 @@ export function booleanDecision(ir: StrategyIR, bits: boolean[]): Decision {
 }
 
 export function leafBitsAt(
-  leaves: ConditionLeaf[],
+  leaves: Leaf[],
   index: number,
   cache: Map<string, (number | null)[]>,
+  pnl: Map<string, boolean> = new Map(),
 ): boolean[] | null {
   const bits: boolean[] = []
   for (const leaf of leaves) {
+    if (leaf.type === 'pnl') {
+      bits.push(pnl.get(leafKey(leaf)) ?? false)
+      continue
+    }
     const value = leafValue(leaf, index, cache)
     if (value == null) return null
     bits.push(value)
@@ -122,6 +129,7 @@ export function seriesCacheForIr(
 ) {
   const refs: SeriesRef[] = []
   for (const leaf of collectLeaves(ir)) {
+    if (leaf.type !== 'condition') continue
     refs.push(leaf.left)
     if (leaf.right.type === 'series') refs.push(leaf.right.series)
   }
@@ -175,6 +183,12 @@ function describeRight(leaf: ConditionLeaf): string {
 }
 
 export function describeExpr(expr: Expr): string {
+  if (expr.type === 'pnl') return `${expr.scope} PnL +${expr.percent}%`
+  if (expr.type === 'condition' && expr.left.indicator === 'PRICE_CHANGE' && expr.right.type === 'number') {
+    const magnitude = Math.abs(expr.right.value)
+    const direction = expr.operator === 'GREATER_THAN' ? 'rises' : expr.operator === 'LESS_THAN' ? 'falls' : 'equals'
+    return `${describeSeries(expr.left)} ${direction} ${magnitude}%`
+  }
   if (expr.type === 'condition') {
     return `${describeSeries(expr.left)} ${OP_TEXT[expr.operator]} ${describeRight(expr)}`
   }

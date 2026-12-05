@@ -1,6 +1,8 @@
 import {
   LIMITS,
-  decideLocal,
+  fillSizeFrom,
+  startRuleRun,
+  usesPnl,
   decodeDecision,
   inputBits,
   packBits,
@@ -20,6 +22,16 @@ import {
   type XLayerClient,
 } from '@tapelab/tapeout'
 import type { Hex } from 'viem'
+
+function orderLabels(ir: StrategyIR, positionSize: number) {
+  const buy = ir.entry?.sizeMode === 'quote' && ir.entry.size != null
+    ? `${ir.entry.size} USDT`
+    : `${ir.entry?.sizeMode === 'percent' && ir.entry.size != null ? ir.entry.size : positionSize * 100}%`
+  const sell = ir.exit?.sizeMode === 'quote' && ir.exit.size != null
+    ? `${ir.exit.size} USDT`
+    : `${ir.exit?.sizeMode === 'percent' && ir.exit.size != null ? ir.exit.size : 100}%`
+  return { buySize: buy, sellSize: sell }
+}
 
 export class BacktestError extends Error {
   constructor(
@@ -68,18 +80,25 @@ export async function simulateStrategy(input: {
   }
 
   if (input.mode === 'demo') {
-    const decisions = decideLocal(input.candles, input.ir, input.book)
     const simulation = runBacktest({
       candles: input.candles,
-      decisions,
+      ir: input.ir,
+      book: input.book,
       initialCapital: input.settings.initialCapital,
       feeRate: input.settings.feeRate,
       positionSize: input.settings.positionSize,
+      entrySize: fillSizeFrom(input.ir.entry),
+      exitSize: fillSizeFrom(input.ir.exit),
+      entryRepeat: input.ir.entry?.repeat === true,
+      exitRepeat: input.ir.exit?.repeat !== false,
+      entryLimit: input.ir.entry?.repeatLimit,
+      exitLimit: input.ir.exit?.repeatLimit,
     })
     return {
       ...simulation,
       execution: {
         ...executionBase,
+        ...orderLabels(input.ir, input.settings.positionSize),
         mode: 'demo' as const,
         sampleSource: 'local-simulator' as const,
         evalCalls: 0,
@@ -126,6 +145,68 @@ export async function simulateStrategy(input: {
     )
   }
 
+  const sizing = {
+    initialCapital: input.settings.initialCapital,
+    feeRate: input.settings.feeRate,
+    positionSize: input.settings.positionSize,
+    entrySize: fillSizeFrom(input.ir.entry),
+    exitSize: fillSizeFrom(input.ir.exit),
+    entryRepeat: input.ir.entry?.repeat === true,
+    exitRepeat: input.ir.exit?.repeat !== false,
+    entryLimit: input.ir.entry?.repeatLimit,
+    exitLimit: input.ir.exit?.repeatLimit,
+  }
+
+  if (usesPnl(input.ir)) {
+    const run = startRuleRun({ candles: input.candles, ir: input.ir, book: input.book, ...sizing })
+    let evalCalls = 0
+    let sampleInput: Hex | undefined
+    let sampleOutput: Hex | undefined
+    for (let index = 0; index < input.candles.length - 1; index++) {
+      const preview = run.bitsAt(index)
+      let signal: Decision = 'HOLD'
+      if (preview.bits) {
+        const packedOne = bytesToHex(packBits(preview.bits)) as Hex
+        let outputs: Hex[]
+        try {
+          outputs = await evalCircuitBatch(input.client, chain.processor, BigInt(input.circuitId), [packedOne])
+        } catch (error) {
+          const message = error instanceof TapeoutError ? error.message : 'TapeOut eval failed'
+          throw new BacktestError(message, 502, 'EVAL_FAILED')
+        }
+        if (outputs.length !== 1) {
+          throw new BacktestError('The processor returned a different number of results than TapeLab sent.', 502, 'EVAL_LENGTH')
+        }
+        const [buy, sell] = decisionFromOutput(outputs[0])
+        signal = decodeDecision([buy, sell])
+        evalCalls += 1
+        sampleInput ??= packedOne
+        sampleOutput ??= outputs[0]
+      }
+      run.apply(index, signal, preview.lotSell)
+    }
+    if (evalCalls === 0 || !sampleInput || !sampleOutput) {
+      throw new BacktestError('Indicators never left their warmup period. Use a longer history or a shorter indicator period.', 400, 'WARMUP')
+    }
+    const simulation = run.finish()
+    return {
+      ...simulation,
+      execution: {
+        ...executionBase,
+        ...orderLabels(input.ir, input.settings.positionSize),
+        mode: 'tapeout' as const,
+        sampleSource: 'xlayer-eth_call' as const,
+        evalCalls,
+        chunks: evalCalls,
+        blockNumber: chain.blockNumber,
+        processor: chain.processor,
+        sampleInput,
+        sampleOutput,
+        note: `TapeOut mode. ${evalCalls} combinational eval() calls ran on X Layer at block ${chain.blockNumber}, one candle at a time, because PnL depends on earlier fills. These are view calls, not paid transactions. Indicator math stayed off-chain; the circuit only combined the boolean signals.`,
+      },
+    }
+  }
+
   const rows = inputBits(input.candles, input.ir, input.book)
   if (rows.length === 0) {
     throw new BacktestError('Indicators never left their warmup period. Use a longer history or a shorter indicator period.', 400, 'WARMUP')
@@ -150,14 +231,13 @@ export async function simulateStrategy(input: {
   const simulation = runBacktest({
     candles: input.candles,
     decisions,
-    initialCapital: input.settings.initialCapital,
-    feeRate: input.settings.feeRate,
-    positionSize: input.settings.positionSize,
+    ...sizing,
   })
   return {
     ...simulation,
     execution: {
       ...executionBase,
+      ...orderLabels(input.ir, input.settings.positionSize),
       mode: 'tapeout' as const,
       sampleSource: 'xlayer-eth_call' as const,
       evalCalls: rows.length,

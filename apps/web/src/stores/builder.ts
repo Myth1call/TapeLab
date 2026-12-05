@@ -28,6 +28,14 @@ function withCandleInterval(nodes: StrategyFlowNode[], interval: Interval): Stra
   })
 }
 
+function withOrderSize(nodes: StrategyFlowNode[], positionSize: number): StrategyFlowNode[] {
+  return nodes.map((node) => {
+    if ((node.type !== 'buy' && node.type !== 'sell') || (node.data.sizeMode && node.data.size != null)) return node
+    const percent = node.type === 'buy' ? Math.round(positionSize * 1000) / 10 : 100
+    return { ...node, data: { ...node.data, sizeMode: 'percent', size: percent } }
+  })
+}
+
 interface BuilderState {
   strategyId: string | null
   name: string
@@ -77,7 +85,7 @@ export const useBuilderStore = create<BuilderState>((set) => ({
     set({
       strategyId: strategy.id,
       name: strategy.name,
-      nodes: withCandleInterval(graph.nodes ?? [], strategy.settings.interval),
+      nodes: withOrderSize(withCandleInterval(graph.nodes ?? [], strategy.settings.interval), strategy.settings.positionSize),
       edges: graph.edges ?? [],
       settings: strategy.settings,
       processorAddress: strategy.processorAddress ?? '',
@@ -89,9 +97,12 @@ export const useBuilderStore = create<BuilderState>((set) => ({
     set({
       strategyId: null,
       name: 'RSI Mean Reversion',
-      nodes: withCandleInterval(
-        graph.nodes.map((node) => ({ ...node, data: node.data })),
-        DEFAULT_SETTINGS.interval,
+      nodes: withOrderSize(
+        withCandleInterval(
+          graph.nodes.map((node) => ({ ...node, data: node.data })),
+          DEFAULT_SETTINGS.interval,
+        ),
+        DEFAULT_SETTINGS.positionSize,
       ),
       edges: graph.edges,
       circuitId: null,

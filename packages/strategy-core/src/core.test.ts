@@ -153,6 +153,117 @@ describe('backtest', () => {
     expect(result.metrics.openPosition).toBeNull()
   })
 
+  it('buys a fixed amount and sells a fraction of the open position', () => {
+    const candles = [candle(0, 10), candle(1, 10), candle(2, 10), candle(3, 20)]
+    const result = runBacktest({
+      candles,
+      decisions: ['BUY', 'SELL', 'SELL', 'HOLD'],
+      initialCapital: 1000,
+      feeRate: 0,
+      positionSize: 1,
+      entrySize: { mode: 'quote', value: 100 },
+      exitSize: { mode: 'percent', value: 50 },
+    })
+    expect(result.trades.map((trade) => trade.quantity)).toEqual([5, 2.5])
+    expect(result.trades[0].pnl).toBeCloseTo(0)
+    expect(result.trades[1].pnl).toBeCloseTo(25)
+    expect(result.metrics.openPosition?.quantity).toBeCloseTo(2.5)
+    expect(result.metrics.finalCapital).toBeCloseTo(1000 + 25 + 2.5 * 20 - 25, 8)
+  })
+
+  it('buys again on each signal until the repeat limit', () => {
+    const candles = [candle(0, 10), candle(1, 10), candle(2, 10), candle(3, 10)]
+    const result = runBacktest({
+      candles,
+      decisions: ['BUY', 'BUY', 'BUY', 'HOLD'],
+      initialCapital: 1000,
+      feeRate: 0,
+      positionSize: 1,
+      entrySize: { mode: 'quote', value: 100 },
+      entryRepeat: true,
+      entryLimit: 2,
+    })
+    expect(result.fills.map((fill) => fill.side)).toEqual(['BUY', 'BUY'])
+    expect(result.metrics.openPosition?.quantity).toBeCloseTo(20)
+    expect(result.metrics.openPosition?.entryPrice).toBeCloseTo(10)
+  })
+
+  it('sells the whole position once its average entry is up by the PnL threshold', () => {
+    const ir: StrategyIR = {
+      version: 1,
+      name: 'position pnl',
+      entry: {
+        action: 'BUY',
+        expr: { type: 'condition', left: { indicator: 'PRICE' }, operator: 'GREATER_THAN', right: { type: 'number', value: 90 } },
+        sizeMode: 'quote',
+        size: 100,
+      },
+      exit: { action: 'SELL', expr: { type: 'pnl', scope: 'position', percent: 5 }, sizeMode: 'percent', size: 100 },
+    }
+    const result = runBacktest({
+      candles: [candle(0, 100), candle(1, 80, 84), candle(2, 84)],
+      ir,
+      initialCapital: 1000,
+      feeRate: 0,
+      positionSize: 1,
+      entrySize: { mode: 'quote', value: 100 },
+      exitSize: { mode: 'percent', value: 100 },
+    })
+    expect(result.fills.map((fill) => fill.side)).toEqual(['BUY', 'SELL'])
+    expect(result.trades[0].pnl).toBeCloseTo(5)
+    expect(result.trades[0].exitPrice).toBe(84)
+    expect(result.metrics.openPosition).toBeNull()
+    expect(result.metrics.finalCapital).toBeCloseTo(1005)
+  })
+
+  it('sells the newest lot first when that lot is up 5%', () => {
+    const ir: StrategyIR = {
+      version: 1,
+      name: 'lot pnl',
+      entry: {
+        action: 'BUY',
+        expr: {
+          type: 'condition',
+          left: { indicator: 'PRICE_CHANGE', period: 1 },
+          operator: 'LESS_THAN',
+          right: { type: 'number', value: -10 },
+        },
+        sizeMode: 'quote',
+        size: 100,
+        repeat: true,
+      },
+      exit: { action: 'SELL', expr: { type: 'pnl', scope: 'lot', percent: 5 }, sizeMode: 'percent', size: 100, repeat: true },
+    }
+    const candles = [
+      candle(0, 100),
+      candle(1, 80),
+      candle(2, 80, 70),
+      candle(3, 70, 73.5),
+      candle(4, 73.5, 84),
+      candle(5, 84),
+    ]
+    const result = runBacktest({
+      candles,
+      ir,
+      initialCapital: 1000,
+      feeRate: 0,
+      positionSize: 1,
+      entrySize: { mode: 'quote', value: 100 },
+      exitSize: { mode: 'percent', value: 100 },
+      entryRepeat: true,
+      exitRepeat: true,
+    })
+    expect(result.fills.map((fill) => fill.side)).toEqual(['BUY', 'BUY', 'SELL', 'SELL'])
+    expect(result.trades.map((trade) => trade.entryPrice)).toEqual([70, 80])
+    expect(result.trades[0].exitPrice).toBe(73.5)
+    expect(result.trades[1].exitPrice).toBe(84)
+    expect(result.trades[0].pnl).toBeCloseTo(5)
+    expect(result.trades[1].pnl).toBeCloseTo(5)
+    expect(result.trades[0].quantity * result.trades[0].exitPrice).toBeCloseTo(105)
+    expect(result.trades[1].quantity * result.trades[1].exitPrice).toBeCloseTo(105)
+    expect(result.metrics.openPosition).toBeNull()
+  })
+
   it('ignores a sell while flat and keeps a single long-only position', () => {
     const candles = [candle(0, 50), candle(1, 40), candle(2, 80, 90)]
     const result = runBacktest({
@@ -204,6 +315,28 @@ describe('candle intervals', () => {
     expect(compiled.circuit.nIn).toBe(2)
     expect(compiled.summary[0]).toContain('15m')
     expect(compiled.summary[0]).toContain('1d')
+  })
+
+  it('compiles a lot PnL sell as its own circuit input', () => {
+    const compiled = compileGraph(
+      [
+        { id: 'drop', type: 'priceChange', position: { x: 0, y: 0 }, data: { period: 1, operator: 'LESS_THAN', value: -5, interval: '15m' } },
+        { id: 'buy', type: 'buy', position: { x: 220, y: 0 }, data: { sizeMode: 'quote', size: 100, repeat: true } },
+        { id: 'pnl', type: 'pnl', position: { x: 0, y: 120 }, data: { pnlScope: 'lot', value: 5 } },
+        { id: 'sell', type: 'sell', position: { x: 220, y: 120 }, data: { sizeMode: 'percent', size: 100, repeat: true } },
+      ],
+      [
+        { id: 'e1', source: 'drop', target: 'buy', sourceHandle: 'out', targetHandle: 'in' },
+        { id: 'e2', source: 'pnl', target: 'sell', sourceHandle: 'out', targetHandle: 'in' },
+      ],
+      'scale out',
+    )
+    expect(compiled.ok).toBe(true)
+    if (!compiled.ok) return
+    expect(compiled.circuit.nIn).toBe(2)
+    expect(compiled.summary[1]).toContain('lot PnL +5%')
+    expect(compiled.ir.entry?.repeat).toBe(true)
+    expect(compiled.ir.entry?.sizeMode).toBe('quote')
   })
 
   it('reads a higher timeframe only after that candle has closed', () => {

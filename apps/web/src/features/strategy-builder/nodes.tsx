@@ -9,6 +9,7 @@ const tone: Record<string, string> = {
   priceChange: 'border-sky-400/50',
   volume: 'border-sky-400/50',
   price: 'border-sky-400/50',
+  pnl: 'border-tape/60',
   gt: 'border-tape/60',
   lt: 'border-tape/60',
   crossAbove: 'border-tape/60',
@@ -28,8 +29,8 @@ const actions = new Set(['buy', 'sell', 'hold'])
 
 export function StrategyNode({ type, data, selected }: { type?: string; data: BlockParams; selected?: boolean }) {
   const block = (type ?? 'price') as BlockType
-  const series = !data.operator && !conditions.has(block) && !logic.has(block) && !actions.has(block)
-  const booleanOut = Boolean(data.operator) || conditions.has(block) || logic.has(block)
+  const series = block !== 'pnl' && !data.operator && !conditions.has(block) && !logic.has(block) && !actions.has(block)
+  const booleanOut = Boolean(data.operator) || conditions.has(block) || logic.has(block) || block === 'pnl'
   const subtitle = blockSubtitle(block, data)
   return (
     <div className={`min-w-[156px] rounded-md border bg-black px-3 py-2 ${tone[block] ?? 'border-ink-700'} ${selected ? 'ring-1 ring-white' : ''}`}>

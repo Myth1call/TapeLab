@@ -11,6 +11,8 @@ import {
   type FlowEdge,
   type FlowNode,
   type Interval,
+  type OrderRepeat,
+  type OrderSize,
   type SeriesRef,
   type StrategyIR,
 } from './types'
@@ -43,6 +45,12 @@ export function defaultParams(type: BlockType): BlockParams {
       return { period: 20, operator: null, interval: '1h' }
     case 'price':
       return { interval: '1h' }
+    case 'pnl':
+      return { pnlScope: 'position', value: 5 }
+    case 'buy':
+      return { sizeMode: 'percent', size: 100, repeat: false }
+    case 'sell':
+      return { sizeMode: 'percent', size: 100, repeat: true }
     case 'gt':
     case 'lt':
     case 'eq':
@@ -61,6 +69,7 @@ export function blockTitle(type: BlockType): string {
     priceChange: 'Price Change',
     volume: 'Volume',
     price: 'Price',
+    pnl: 'PnL',
     gt: 'Greater Than',
     lt: 'Less Than',
     crossAbove: 'Crosses Above',
@@ -80,12 +89,26 @@ export function blockSubtitle(type: BlockType, data: BlockParams): string {
   if (INDICATORS.has(type)) {
     const interval = data.interval ? data.interval.toUpperCase() : ''
     if (type === 'price') return interval
+    if (type === 'priceChange') {
+      const bars = data.period ?? 1
+      const magnitude = Math.abs(data.value ?? 5)
+      const direction = data.operator === 'GREATER_THAN' ? 'rise' : 'fall'
+      const body = `${bars} ${direction} ${magnitude}%`
+      return interval ? `${body} · ${interval}` : body
+    }
     const head =
       type === 'macd'
         ? `${data.fast ?? 12}/${data.slow ?? 26}/${data.signalPeriod ?? 9}`
         : `${data.period ?? ''}`
     const body = data.operator ? `${head} ${opSymbol(data.operator)} ${data.value ?? 0}` : head
     return interval ? `${body} · ${interval}` : body
+  }
+  if (type === 'pnl') return `${data.pnlScope === 'lot' ? 'lot' : 'position'} +${Math.abs(data.value ?? 5)}%`
+  if ((type === 'buy' || type === 'sell') && data.size != null) {
+    const sizeLabel = data.sizeMode === 'quote' ? `${data.size} USDT` : `${data.size}%`
+    const repeatLabel = data.repeat ? 'each' : ''
+    const limitLabel = data.repeatLimit ? `×${data.repeatLimit}` : ''
+    return [sizeLabel, repeatLabel, limitLabel].filter(Boolean).join(' · ')
   }
   if (CONDITIONS.has(type) && type !== 'crossAbove' && type !== 'crossBelow' && data.value != null) {
     return `B or ${data.value}`
@@ -102,6 +125,7 @@ function opSymbol(op: CompareOp): string {
 }
 
 export function outputKind(node: FlowNode): 'series' | 'bool' | 'none' {
+  if (node.type === 'pnl') return 'bool'
   if (node.type === 'buy' || node.type === 'sell' || node.type === 'hold') return 'none'
   if (CONDITIONS.has(node.type) || LOGIC.has(node.type)) return 'bool'
   if (node.type === 'price') return 'series'
@@ -192,6 +216,11 @@ export function compileGraph(nodes: FlowNode[], edges: FlowEdge[], name: string,
     }
     visiting.add(node.id)
     try {
+      if (node.type === 'pnl') {
+        const percent = Math.abs(Number(node.data.value ?? 5))
+        if (!(percent > 0)) errors.push('PnL percent must be greater than 0.')
+        return { type: 'pnl', scope: node.data.pnlScope === 'lot' ? 'lot' : 'position', percent }
+      }
       if (INDICATORS.has(node.type)) {
         if (!node.data.operator) {
           errors.push(`${blockTitle(node.type)} outputs a series. Connect it to a comparison, or set an operator and a threshold.`)
@@ -225,6 +254,8 @@ export function compileGraph(nodes: FlowNode[], edges: FlowEdge[], name: string,
 
   const entryExpr = buys[0] ? exprFromAction(buys[0], byId, edges, errors, buildExpr) : null
   const exitExpr = sells[0] ? exprFromAction(sells[0], byId, edges, errors, buildExpr) : null
+  const entrySize = buys[0] ? sizingFrom(buys[0], errors) : {}
+  const exitSize = sells[0] ? sizingFrom(sells[0], errors) : {}
   if (errors.length > 0 || (!entryExpr && !exitExpr)) {
     if (!entryExpr && !exitExpr && errors.length === 0) errors.push('BUY and SELL need a connected condition.')
     return { ok: false, errors: unique(errors), warnings }
@@ -233,8 +264,8 @@ export function compileGraph(nodes: FlowNode[], edges: FlowEdge[], name: string,
   const ir: StrategyIR = {
     version: 1,
     name: name.trim() || 'Untitled strategy',
-    entry: entryExpr ? { action: 'BUY', expr: entryExpr } : null,
-    exit: exitExpr ? { action: 'SELL', expr: exitExpr } : null,
+    entry: entryExpr ? { action: 'BUY', expr: entryExpr, ...entrySize } : null,
+    exit: exitExpr ? { action: 'SELL', expr: exitExpr, ...exitSize } : null,
   }
   try {
     const circuit = compileCircuit(ir)
@@ -364,6 +395,36 @@ function incoming(edges: FlowEdge[], nodeId: string, handle: string): FlowEdge[]
     .sort((a, b) => a.id.localeCompare(b.id))
 }
 
+function sizingFrom(node: FlowNode, errors: string[]): Partial<OrderSize & OrderRepeat> {
+  const repeat = repeatFrom(node, errors)
+  const mode = node.data.sizeMode
+  const size = node.data.size
+  if (mode == null && size == null) return repeat
+  const label = blockTitle(node.type)
+  if (mode !== 'percent' && mode !== 'quote') {
+    errors.push(`${label} size must be a percent or a USDT amount.`)
+    return repeat
+  }
+  if (typeof size !== 'number' || !Number.isFinite(size)) {
+    errors.push(`${label} needs a size.`)
+    return repeat
+  }
+  if (mode === 'percent' && (size <= 0 || size > 100)) errors.push(`${label} percent must be greater than 0 and at most 100.`)
+  if (mode === 'quote' && size <= 0) errors.push(`${label} amount must be greater than 0.`)
+  return { sizeMode: mode, size, ...repeat }
+}
+
+function repeatFrom(node: FlowNode, errors: string[]): Partial<OrderRepeat> {
+  const order: Partial<OrderRepeat> = {}
+  const label = blockTitle(node.type)
+  if (typeof node.data.repeat === 'boolean') order.repeat = node.data.repeat
+  if (node.data.repeatLimit != null) {
+    if (!Number.isInteger(node.data.repeatLimit) || node.data.repeatLimit < 1) errors.push(`${label} repeat limit must be at least 1.`)
+    else order.repeatLimit = node.data.repeatLimit
+  }
+  return order
+}
+
 function finite(value: number | undefined, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback
 }
@@ -383,6 +444,7 @@ export const BLOCK_CATALOG: { category: string; blocks: { type: BlockType; hint:
       { type: 'priceChange', hint: 'Percent move' },
       { type: 'volume', hint: 'Base volume or its average' },
       { type: 'price', hint: 'Candle close' },
+      { type: 'pnl', hint: 'Profit of the open position' },
     ],
   },
   {
