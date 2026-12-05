@@ -7,6 +7,7 @@ import {
   bytesToHex,
   runBacktest,
   type Candle,
+  type CandleBook,
   type Decision,
   type StrategyIR,
   type StrategySettings,
@@ -36,6 +37,7 @@ export async function simulateStrategy(input: {
   ir: StrategyIR
   settings: StrategySettings
   candles: Candle[]
+  book?: CandleBook
   mode: 'demo' | 'tapeout'
   netlistHex: string
   nIn: number
@@ -50,7 +52,7 @@ export async function simulateStrategy(input: {
   }
   if (input.candles.length > LIMITS.maxCandles) {
     throw new BacktestError(
-      `This range has ${input.candles.length} candles. TapeLab caps a run at ${LIMITS.maxCandles}. Shorten the period or use a higher timeframe.`,
+      `This range has ${input.candles.length} candles. TapeLab caps a run at ${LIMITS.maxCandles}. Shorten the history or use a higher timeframe on the blocks.`,
       400,
       'TOO_MANY_CANDLES',
     )
@@ -66,7 +68,7 @@ export async function simulateStrategy(input: {
   }
 
   if (input.mode === 'demo') {
-    const decisions = decideLocal(input.candles, input.ir)
+    const decisions = decideLocal(input.candles, input.ir, input.book)
     const simulation = runBacktest({
       candles: input.candles,
       decisions,
@@ -100,7 +102,7 @@ export async function simulateStrategy(input: {
   }
   if (input.candles.length > LIMITS.maxTapeoutCandles) {
     throw new BacktestError(
-      `TapeOut mode evaluates every warmed-up candle with eth_call. This range has ${input.candles.length} candles; the cap is ${LIMITS.maxTapeoutCandles}. Narrow the range, or run Demo mode.`,
+      `TapeOut mode evaluates every warmed-up candle with eth_call. This range has ${input.candles.length} candles; the cap is ${LIMITS.maxTapeoutCandles}. Narrow the range, raise a block timeframe, or run Demo mode.`,
       400,
       'TAPEOUT_RANGE',
     )
@@ -124,7 +126,7 @@ export async function simulateStrategy(input: {
     )
   }
 
-  const rows = inputBits(input.candles, input.ir)
+  const rows = inputBits(input.candles, input.ir, input.book)
   if (rows.length === 0) {
     throw new BacktestError('Indicators never left their warmup period. Use a longer history or a shorter indicator period.', 400, 'WARMUP')
   }

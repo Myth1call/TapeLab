@@ -2,12 +2,15 @@ import {
   DEFAULT_SETTINGS,
   type BlockParams,
   type BlockType,
+  type Interval,
   type StrategySettings,
   rsiMeanReversionGraph,
 } from '@tapelab/strategy-core'
 import { applyEdgeChanges, applyNodeChanges, type Edge, type Node, type OnEdgesChange, type OnNodesChange } from '@xyflow/react'
 import { create } from 'zustand'
 import type { StrategyRecord } from '@/lib/api'
+
+const SERIES_BLOCKS = new Set<BlockType>(['rsi', 'sma', 'ema', 'macd', 'priceChange', 'volume', 'price'])
 
 export type StrategyFlowNode = {
   id: string
@@ -16,6 +19,13 @@ export type StrategyFlowNode = {
   data: BlockParams
   selected?: boolean
   dragging?: boolean
+}
+
+function withCandleInterval(nodes: StrategyFlowNode[], interval: Interval): StrategyFlowNode[] {
+  return nodes.map((node) => {
+    if (!SERIES_BLOCKS.has(node.type) || node.data.interval) return node
+    return { ...node, data: { ...node.data, interval } }
+  })
 }
 
 interface BuilderState {
@@ -67,7 +77,7 @@ export const useBuilderStore = create<BuilderState>((set) => ({
     set({
       strategyId: strategy.id,
       name: strategy.name,
-      nodes: graph.nodes ?? [],
+      nodes: withCandleInterval(graph.nodes ?? [], strategy.settings.interval),
       edges: graph.edges ?? [],
       settings: strategy.settings,
       processorAddress: strategy.processorAddress ?? '',
@@ -79,7 +89,10 @@ export const useBuilderStore = create<BuilderState>((set) => ({
     set({
       strategyId: null,
       name: 'RSI Mean Reversion',
-      nodes: graph.nodes.map((node) => ({ ...node, data: node.data })),
+      nodes: withCandleInterval(
+        graph.nodes.map((node) => ({ ...node, data: node.data })),
+        DEFAULT_SETTINGS.interval,
+      ),
       edges: graph.edges,
       circuitId: null,
       processorAddress: '',

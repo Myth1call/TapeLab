@@ -1,12 +1,14 @@
 import {
   BLOCK_CATALOG,
   BLOCK_TYPES,
+  INTERVALS,
   blockTitle,
   compileGraph,
   connectionError,
   defaultParams,
   type BlockType,
   type CompareOp,
+  type Interval,
   type FlowEdge,
   type FlowNode,
 } from '@tapelab/strategy-core'
@@ -95,8 +97,8 @@ function BuilderWorkspace() {
   }, [id, strategyQuery.data])
 
   const compiled = useMemo(
-    () => compileGraph(toFlowNodes(store.nodes), toFlowEdges(store.edges), store.name),
-    [store.nodes, store.edges, store.name],
+    () => compileGraph(toFlowNodes(store.nodes), toFlowEdges(store.edges), store.name, store.settings.interval),
+    [store.nodes, store.edges, store.name, store.settings.interval],
   )
   const selectedNode = store.nodes.find((node) => node.id === selected) ?? null
   const processorReady = /^0x[a-fA-F0-9]{40}$/.test(store.processorAddress)
@@ -213,7 +215,16 @@ function BuilderWorkspace() {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex h-11 shrink-0 items-center gap-3 border-b border-ink-700 px-3">
-        <div className="text-base font-semibold">{store.settings.symbol}</div>
+        <select
+          className="h-7 rounded-md border border-ink-700 bg-black px-2 text-sm font-semibold text-white outline-none focus:border-white"
+          value={store.settings.symbol}
+          onChange={(event) => store.setSettings({ symbol: event.target.value })}
+        >
+          {!PAIRS.includes(store.settings.symbol) && <option value={store.settings.symbol}>{store.settings.symbol}</option>}
+          {PAIRS.map((pair) => (
+            <option key={pair} value={pair}>{pair}</option>
+          ))}
+        </select>
         <span className="text-mist">/</span>
         <select
           className="h-7 max-w-[240px] rounded-md border border-ink-700 bg-black px-2 text-sm text-white outline-none focus:border-white"
@@ -316,22 +327,8 @@ function Canvas({ onSelect }: { onSelect: (id: string | null) => void }) {
   nodesRef.current = nodes
   edgesRef.current = edges
 
-  const interval = useBuilderStore((state) => state.settings.interval)
-  const setSettings = useBuilderStore((state) => state.setSettings)
-
   return (
     <div className="relative min-h-[420px] flex-1">
-      <div className="absolute left-3 top-2 z-10 flex items-center gap-3 text-xs">
-        {['15m', '1h', '4h', '1d'].map((item) => (
-          <button
-            key={item}
-            className={item === interval ? 'text-white' : 'text-mist hover:text-white'}
-            onClick={() => setSettings({ interval: item as typeof interval })}
-          >
-            {item.toUpperCase()}
-          </button>
-        ))}
-      </div>
       <ReactFlow
         nodes={nodes as Node[]}
         edges={edges}
@@ -375,15 +372,34 @@ function Canvas({ onSelect }: { onSelect: (id: string | null) => void }) {
 
 function BlockSettings({ node }: { node: StrategyFlowNode }) {
   const update = useBuilderStore((state) => state.updateNodeData)
+  const fallback = useBuilderStore((state) => state.settings.interval)
   const data = node.data
+  const series = ['rsi', 'sma', 'ema', 'priceChange', 'volume', 'macd', 'price'].includes(node.type)
   const indicator = ['rsi', 'sma', 'ema', 'priceChange', 'volume', 'macd'].includes(node.type)
-  const comparable = ['rsi', 'sma', 'ema', 'priceChange', 'volume', 'macd'].includes(node.type)
+  const comparable = indicator
   const threshold = ['gt', 'lt', 'eq'].includes(node.type) || Boolean(data.operator)
+  const interval = data.interval ?? fallback
   return (
     <div className="space-y-3">
       <div className="flex h-10 items-center border-b border-ink-700 text-sm">
         <span className="border-b-2 border-white px-1 pb-2 pt-2">{blockTitle(node.type)}</span>
       </div>
+      {series && (
+        <div className="text-xs text-mist">
+          Candles
+          <div className="mt-1 flex gap-3">
+            {INTERVALS.map((item) => (
+              <button
+                key={item}
+                className={item === interval ? 'text-white' : 'text-mist hover:text-white'}
+                onClick={() => update(node.id, { interval: item as Interval })}
+              >
+                {item.toUpperCase()}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       {node.type === 'macd' ? (
         <div className="grid grid-cols-3 gap-2">
           <NumberField label="Fast" value={data.fast ?? 12} onChange={(fast) => update(node.id, { fast })} />
@@ -391,7 +407,11 @@ function BlockSettings({ node }: { node: StrategyFlowNode }) {
           <NumberField label="Signal" value={data.signalPeriod ?? 9} onChange={(signalPeriod) => update(node.id, { signalPeriod })} />
         </div>
       ) : indicator && (
-        <NumberField label="Period" value={data.period ?? 14} onChange={(period) => update(node.id, { period })} />
+        <NumberField
+          label={node.type === 'priceChange' ? 'Bars' : 'Period'}
+          value={data.period ?? (node.type === 'priceChange' ? 1 : 14)}
+          onChange={(period) => update(node.id, { period })}
+        />
       )}
       {comparable && (
         <label className="block text-xs text-mist">
@@ -471,32 +491,33 @@ function OrderTicket({
   const loadExample = useBuilderStore((state) => state.loadExample)
   const removeSelected = useBuilderStore((state) => state.removeSelected)
   const sizePct = round(settings.positionSize * 100)
-  const [tab, setTab] = useState<'order' | 'circuit'>('order')
+  const [tab, setTab] = useState<'block' | 'backtest' | 'circuit'>('backtest')
+  const selectedId = node?.id ?? null
+  const previousId = useRef(selectedId)
+  useEffect(() => {
+    if (selectedId && selectedId !== previousId.current) setTab('block')
+    previousId.current = selectedId
+  }, [selectedId])
 
   return (
     <aside className="flex w-full shrink-0 flex-col border-t border-ink-700 lg:w-[320px] lg:border-l lg:border-t-0">
-      <div className="flex h-10 shrink-0 items-center gap-5 border-b border-ink-700 px-4 text-sm">
-        <button className={tab === 'order' ? 'border-b-2 border-white pb-2 pt-2 text-white' : 'text-mist'} onClick={() => setTab('order')}>Order</button>
+      <div className="flex h-10 shrink-0 items-center gap-4 border-b border-ink-700 px-4 text-sm">
+        <button className={tab === 'block' ? 'border-b-2 border-white pb-2 pt-2 text-white' : 'text-mist'} onClick={() => setTab('block')}>Block</button>
+        <button className={tab === 'backtest' ? 'border-b-2 border-white pb-2 pt-2 text-white' : 'text-mist'} onClick={() => setTab('backtest')}>Backtest</button>
         <button className={tab === 'circuit' ? 'border-b-2 border-white pb-2 pt-2 text-white' : 'text-mist'} onClick={() => setTab('circuit')}>Circuit</button>
       </div>
       <div className="min-h-0 flex-1 space-y-3 overflow-auto px-4 py-3">
-        {tab === 'order' && node && <BlockSettings node={node} />}
-        {tab === 'order' && (
+        {tab === 'block' && node && <BlockSettings node={node} />}
+        {tab === 'backtest' && (
           <>
             <Field label="Name">
               <Input value={name} onChange={(event) => setName(event.target.value)} />
             </Field>
-            <Field label="Pair">
-              <Input list="pairs" value={settings.symbol} onChange={(event) => setSettings({ symbol: event.target.value.toUpperCase() })} />
-              <datalist id="pairs">
-                {PAIRS.map((pair) => <option key={pair} value={pair} />)}
-              </datalist>
-            </Field>
             <div className="grid grid-cols-2 gap-3">
-              <Field label="Capital">
+              <Field label="Capital, USDT">
                 <Input type="number" value={settings.initialCapital} onChange={(event) => setSettings({ initialCapital: Number(event.target.value) })} />
               </Field>
-              <Field label="Days">
+              <Field label="History, days">
                 <Input type="number" value={settings.lookbackDays} onChange={(event) => setSettings({ lookbackDays: Number(event.target.value), startTime: null, endTime: null })} />
               </Field>
             </div>
@@ -518,6 +539,12 @@ function OrderTicket({
             <Field label="Fee %">
               <Input type="number" step="0.01" value={round(settings.feeRate * 100)} onChange={(event) => setSettings({ feeRate: Number(event.target.value) / 100 })} />
             </Field>
+            <Button variant="buy" className="h-10 w-full text-base" disabled={busy} onClick={onDemo}>
+              {demoPending ? 'Running…' : 'Backtest Demo'}
+            </Button>
+            <Button variant="outline" className="h-10 w-full rounded-md text-base" disabled={busy} onClick={onTapeout}>
+              {tapePending ? 'Calling X Layer…' : 'Backtest TapeOut'}
+            </Button>
           </>
         )}
         {tab === 'circuit' && (
@@ -545,14 +572,8 @@ function OrderTicket({
         </div>
         )}
       </div>
-      <div className="shrink-0 space-y-2 border-t border-ink-700 p-4">
-        <Button variant="buy" className="h-10 w-full text-base" disabled={busy} onClick={onDemo}>
-          {demoPending ? 'Running…' : 'Backtest Demo'}
-        </Button>
-        <Button variant="outline" className="h-10 w-full rounded-md text-base" disabled={busy} onClick={onTapeout}>
-          {tapePending ? 'Calling X Layer…' : 'Backtest TapeOut'}
-        </Button>
-        <div className="flex items-center justify-between pt-1 text-xs">
+      <div className="shrink-0 border-t border-ink-700 p-4">
+        <div className="flex items-center justify-between text-xs">
           <button className="text-white hover:text-mist" disabled={busy} onClick={onSave}>Save</button>
           <button className="text-mist hover:text-white" onClick={loadExample}>Example</button>
           <button className="text-mist hover:text-white" onClick={removeSelected}>Delete</button>

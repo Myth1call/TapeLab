@@ -1,4 +1,36 @@
-import type { Candle, SeriesRef } from './types'
+import { INTERVALS, type Candle, type CandleBook, type Interval, type SeriesRef } from './types'
+
+export const INTERVAL_MS: Record<Interval, number> = {
+  '15m': 15 * 60 * 1000,
+  '1h': 60 * 60 * 1000,
+  '4h': 4 * 60 * 60 * 1000,
+  '1d': 24 * 60 * 60 * 1000,
+}
+
+export function finestInterval(intervals: Interval[], fallback: Interval): Interval {
+  const list = intervals.length > 0 ? intervals : [fallback]
+  return list.reduce((best, item) => (INTERVAL_MS[item] < INTERVAL_MS[best] ? item : best))
+}
+
+/** Last source bar whose close is at or before the clock bar's close. A higher timeframe stays hidden until it closes. */
+export function alignSeries(
+  source: Candle[],
+  values: (number | null)[],
+  clock: Candle[],
+  sourceInterval: Interval,
+  clockInterval: Interval,
+): (number | null)[] {
+  const sourceMs = INTERVAL_MS[sourceInterval]
+  const clockMs = INTERVAL_MS[clockInterval]
+  const out: (number | null)[] = Array.from({ length: clock.length }, () => null)
+  let j = -1
+  for (let i = 0; i < clock.length; i++) {
+    const clockClose = clock[i].time + clockMs
+    while (j + 1 < source.length && source[j + 1].time + sourceMs <= clockClose) j++
+    if (j >= 0) out[i] = values[j] ?? null
+  }
+  return out
+}
 
 export function sma(values: number[], period: number): (number | null)[] {
   const out: (number | null)[] = Array(values.length).fill(null)
@@ -125,11 +157,30 @@ export function computeSeries(series: SeriesRef, candles: Candle[]): (number | n
   }
 }
 
-export function buildSeriesCache(candles: Candle[], seriesList: SeriesRef[]): Map<string, (number | null)[]> {
+export function buildSeriesCache(candles: Candle[], seriesList: SeriesRef[], book?: CandleBook): Map<string, (number | null)[]> {
   const cache = new Map<string, (number | null)[]>()
   for (const series of seriesList) {
     const key = seriesKey(series)
-    if (!cache.has(key)) cache.set(key, computeSeries(series, candles))
+    if (cache.has(key)) continue
+    const source = series.interval ? book?.byInterval?.[series.interval] : undefined
+    if (source && book?.clockInterval && series.interval) {
+      const values = computeSeries(series, source)
+      const sameClock =
+        series.interval === book.clockInterval &&
+        source.length === candles.length &&
+        source[0]?.time === candles[0]?.time
+      cache.set(key, sameClock ? values : alignSeries(source, values, candles, series.interval, book.clockInterval))
+    } else {
+      cache.set(key, computeSeries(series, candles))
+    }
   }
   return cache
+}
+
+export function knownIntervals(seriesList: SeriesRef[]): Interval[] {
+  const found = new Set<Interval>()
+  for (const series of seriesList) {
+    if (series.interval && (INTERVALS as readonly string[]).includes(series.interval)) found.add(series.interval)
+  }
+  return INTERVALS.filter((item) => found.has(item))
 }

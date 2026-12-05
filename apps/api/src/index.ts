@@ -1,6 +1,6 @@
 import 'dotenv/config'
 import { serve } from '@hono/node-server'
-import { compileGraph, type FlowEdge, type FlowNode } from '@tapelab/strategy-core'
+import { compileGraph, finestInterval, seriesIntervals, type FlowEdge, type FlowNode, type Interval } from '@tapelab/strategy-core'
 import {
   XLAYER_FACTORY,
   createXLayerClient,
@@ -90,7 +90,7 @@ app.get('/api/strategies/:id', async (c) => {
 app.post('/api/strategies', async (c) => {
   const parsed = strategyBodySchema.safeParse(await c.req.json())
   if (!parsed.success) return c.json({ error: 'INVALID', message: 'Check the strategy fields', details: parsed.error.flatten() }, 400)
-  const compiled = compileIncoming(parsed.data.name, parsed.data.graph)
+  const compiled = compileIncoming(parsed.data.name, parsed.data.graph, parsed.data.settings.interval)
   if (!compiled.ok) return c.json({ error: 'INVALID_STRATEGY', message: compiled.errors[0], details: compiled.errors }, 400)
   const created = await prisma.strategy.create({
     data: strategyData(parsed.data, compiled),
@@ -103,7 +103,7 @@ app.put('/api/strategies/:id', async (c) => {
   if (!current) return c.json({ error: 'NOT_FOUND', message: 'Strategy not found' }, 404)
   const parsed = strategyBodySchema.safeParse(await c.req.json())
   if (!parsed.success) return c.json({ error: 'INVALID', message: 'Check the strategy fields', details: parsed.error.flatten() }, 400)
-  const compiled = compileIncoming(parsed.data.name, parsed.data.graph)
+  const compiled = compileIncoming(parsed.data.name, parsed.data.graph, parsed.data.settings.interval)
   if (!compiled.ok) return c.json({ error: 'INVALID_STRATEGY', message: compiled.errors[0], details: compiled.errors }, 400)
   const netlistChanged = current.netlist.toLowerCase() !== compiled.circuit.netlistHex.toLowerCase()
   const processorAddress = parsed.data.processorAddress ? safeAddress(parsed.data.processorAddress) : null
@@ -166,7 +166,7 @@ app.post('/api/strategies/:id/backtest', async (c) => {
   if (!parsed.success) return c.json({ error: 'INVALID', message: 'Check the backtest settings', details: parsed.error.flatten() }, 400)
   const settingsResult = settingsSchema.safeParse(parsed.data.settings ?? current.settings)
   if (!settingsResult.success) return c.json({ error: 'INVALID', message: 'Strategy settings are invalid' }, 400)
-  const compiled = compileGraph(graphOf(current.graph).nodes, graphOf(current.graph).edges, current.name)
+  const compiled = compileGraph(graphOf(current.graph).nodes, graphOf(current.graph).edges, current.name, settingsResult.data.interval)
   if (!compiled.ok) return c.json({ error: 'INVALID_STRATEGY', message: compiled.errors[0], details: compiled.errors }, 400)
   let start: number
   let end: number
@@ -178,16 +178,27 @@ app.post('/api/strategies/:id/backtest', async (c) => {
     return c.json({ error: 'RANGE', message: error instanceof Error ? error.message : 'Bad range' }, 400)
   }
   try {
-    const candles = await getDataProvider().getKlines({
-      symbol: settingsResult.data.symbol,
-      interval: settingsResult.data.interval,
-      startTime: start,
-      endTime: end,
-    })
+    const intervals = seriesIntervals(compiled.ir)
+    const clock = finestInterval(intervals, settingsResult.data.interval)
+    const needed = intervals.length > 0 ? intervals : [clock]
+    const loaded = await Promise.all(
+      needed.map(async (interval) => {
+        const rows = await getDataProvider().getKlines({
+          symbol: settingsResult.data.symbol,
+          interval,
+          startTime: start,
+          endTime: end,
+        })
+        return [interval, rows] as const
+      }),
+    )
+    const byInterval = Object.fromEntries(loaded) as Partial<Record<Interval, (typeof loaded)[number][1]>>
+    const candles = byInterval[clock] ?? []
     const result = await simulateStrategy({
       ir: compiled.ir,
       settings: settingsResult.data,
       candles,
+      book: { byInterval, clockInterval: clock },
       mode: parsed.data.mode,
       netlistHex: compiled.circuit.netlistHex,
       nIn: compiled.circuit.nIn,
@@ -209,7 +220,7 @@ app.post('/api/strategies/:id/backtest', async (c) => {
         execution: json({
           ...result.execution,
           symbol: settingsResult.data.symbol,
-          interval: settingsResult.data.interval,
+          interval: clock,
           startTime: start,
           endTime: end,
           settings: settingsResult.data,
@@ -295,9 +306,9 @@ app.onError((error, c) => {
   return c.json({ error: 'INTERNAL', message: 'Request failed' }, 500)
 })
 
-function compileIncoming(name: string, graph: unknown) {
+function compileIncoming(name: string, graph: unknown, fallback: Interval) {
   const parsed = graphSchema.parse(graph)
-  return compileGraph(parsed.nodes as FlowNode[], parsed.edges, name)
+  return compileGraph(parsed.nodes as FlowNode[], parsed.edges, name, fallback)
 }
 
 function strategyData(

@@ -1,11 +1,11 @@
 import { circuitDecision } from './compiler'
 import { compileCircuit } from './compiler'
 import { leafBitsAt, seriesCacheForIr } from './expr'
-import type { BacktestSimulation, Candle, ClosedTrade, Decision, EquityPoint, FillMarker, StrategyIR } from './types'
+import type { BacktestSimulation, Candle, CandleBook, ClosedTrade, Decision, EquityPoint, FillMarker, StrategyIR } from './types'
 
-export function decideLocal(candles: Candle[], ir: StrategyIR): Decision[] {
+export function decideLocal(candles: Candle[], ir: StrategyIR, book?: CandleBook): Decision[] {
   const circuit = compileCircuit(ir)
-  const cache = seriesCacheForIr(ir, candles)
+  const cache = seriesCacheForIr(ir, candles, book)
   return candles.map((_, index) => {
     const bits = leafBitsAt(circuit.leaves, index, cache)
     if (!bits) return 'HOLD'
@@ -13,9 +13,9 @@ export function decideLocal(candles: Candle[], ir: StrategyIR): Decision[] {
   })
 }
 
-export function inputBits(candles: Candle[], ir: StrategyIR): { index: number; bits: boolean[] }[] {
+export function inputBits(candles: Candle[], ir: StrategyIR, book?: CandleBook): { index: number; bits: boolean[] }[] {
   const circuit = compileCircuit(ir)
-  const cache = seriesCacheForIr(ir, candles)
+  const cache = seriesCacheForIr(ir, candles, book)
   const rows: { index: number; bits: boolean[] }[] = []
   candles.forEach((_, index) => {
     const bits = leafBitsAt(circuit.leaves, index, cache)

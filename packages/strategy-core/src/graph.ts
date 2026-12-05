@@ -1,16 +1,18 @@
 import { compileCircuit } from './compiler'
 import type { CompiledCircuit } from './types'
 import { describeStrategy } from './expr'
-import type {
-  BlockParams,
-  BlockType,
-  CompareOp,
-  ConditionLeaf,
-  Expr,
-  FlowEdge,
-  FlowNode,
-  SeriesRef,
-  StrategyIR,
+import {
+  INTERVALS,
+  type BlockParams,
+  type BlockType,
+  type CompareOp,
+  type ConditionLeaf,
+  type Expr,
+  type FlowEdge,
+  type FlowNode,
+  type Interval,
+  type SeriesRef,
+  type StrategyIR,
 } from './types'
 
 const INDICATORS = new Set<BlockType>(['rsi', 'sma', 'ema', 'macd', 'priceChange', 'volume', 'price'])
@@ -28,17 +30,19 @@ const CONDITION_OP: Record<string, CompareOp> = {
 export function defaultParams(type: BlockType): BlockParams {
   switch (type) {
     case 'rsi':
-      return { period: 14, operator: 'LESS_THAN', value: 30 }
+      return { period: 14, operator: 'LESS_THAN', value: 30, interval: '1h' }
     case 'sma':
-      return { period: 50, operator: null }
+      return { period: 50, operator: null, interval: '1h' }
     case 'ema':
-      return { period: 21, operator: null }
+      return { period: 21, operator: null, interval: '1h' }
     case 'macd':
-      return { fast: 12, slow: 26, signalPeriod: 9, operator: null }
+      return { fast: 12, slow: 26, signalPeriod: 9, operator: null, interval: '1h' }
     case 'priceChange':
-      return { period: 1, operator: 'LESS_THAN', value: -5 }
+      return { period: 1, operator: 'LESS_THAN', value: -5, interval: '1h' }
     case 'volume':
-      return { period: 20, operator: null }
+      return { period: 20, operator: null, interval: '1h' }
+    case 'price':
+      return { interval: '1h' }
     case 'gt':
     case 'lt':
     case 'eq':
@@ -73,13 +77,15 @@ export function blockTitle(type: BlockType): string {
 }
 
 export function blockSubtitle(type: BlockType, data: BlockParams): string {
-  if (INDICATORS.has(type) && type !== 'price') {
+  if (INDICATORS.has(type)) {
+    const interval = data.interval ? data.interval.toUpperCase() : ''
+    if (type === 'price') return interval
     const head =
       type === 'macd'
         ? `${data.fast ?? 12}/${data.slow ?? 26}/${data.signalPeriod ?? 9}`
         : `${data.period ?? ''}`
-    if (data.operator) return `${head} ${opSymbol(data.operator)} ${data.value ?? 0}`
-    return head
+    const body = data.operator ? `${head} ${opSymbol(data.operator)} ${data.value ?? 0}` : head
+    return interval ? `${body} · ${interval}` : body
   }
   if (CONDITIONS.has(type) && type !== 'crossAbove' && type !== 'crossBelow' && data.value != null) {
     return `B or ${data.value}`
@@ -148,7 +154,7 @@ export interface CompileFailure {
 
 export type CompileResult = CompileSuccess | CompileFailure
 
-export function compileGraph(nodes: FlowNode[], edges: FlowEdge[], name: string): CompileResult {
+export function compileGraph(nodes: FlowNode[], edges: FlowEdge[], name: string, fallbackInterval: Interval = '1h'): CompileResult {
   const errors: string[] = []
   const warnings: string[] = []
   const byId = new Map<string, FlowNode>()
@@ -195,10 +201,10 @@ export function compileGraph(nodes: FlowNode[], edges: FlowEdge[], name: string)
           errors.push(`${blockTitle(node.type)} needs a threshold value.`)
           return null
         }
-        const left = seriesFrom(node, errors)
+        const left = seriesFrom(node, errors, fallbackInterval)
         return { type: 'condition', left, operator: node.data.operator, right: { type: 'number', value: node.data.value } }
       }
-      if (CONDITIONS.has(node.type)) return conditionFrom(node, byId, edges, errors)
+      if (CONDITIONS.has(node.type)) return conditionFrom(node, byId, edges, errors, fallbackInterval)
       if (node.type === 'and' || node.type === 'or' || node.type === 'not') {
         const inputs = incoming(edges, node.id, 'in')
           .map((edge) => byId.get(edge.source))
@@ -264,6 +270,7 @@ function conditionFrom(
   byId: Map<string, FlowNode>,
   edges: FlowEdge[],
   errors: string[],
+  fallbackInterval: Interval,
 ): ConditionLeaf | null {
   const operator = CONDITION_OP[node.type]
   const aLinks = incoming(edges, node.id, 'a')
@@ -277,7 +284,7 @@ function conditionFrom(
     errors.push(`${blockTitle(node.type)} input A must be a price series.`)
     return null
   }
-  const left = seriesFrom(leftNode, errors)
+  const left = seriesFrom(leftNode, errors, fallbackInterval)
   if (bLinks.length > 1) {
     errors.push(`${blockTitle(node.type)} has more than one series on input B.`)
     return null
@@ -288,7 +295,7 @@ function conditionFrom(
       errors.push(`${blockTitle(node.type)} input B must be a price series.`)
       return null
     }
-    return { type: 'condition', left, operator, right: { type: 'series', series: seriesFrom(rightNode, errors) } }
+    return { type: 'condition', left, operator, right: { type: 'series', series: seriesFrom(rightNode, errors, fallbackInterval) } }
   }
   if (operator === 'CROSSES_ABOVE' || operator === 'CROSSES_BELOW') {
     errors.push(`${blockTitle(node.type)} needs two series.`)
@@ -301,33 +308,34 @@ function conditionFrom(
   return { type: 'condition', left, operator, right: { type: 'number', value: Number(node.data.value) } }
 }
 
-function seriesFrom(node: FlowNode, errors: string[]): SeriesRef {
+function seriesFrom(node: FlowNode, errors: string[], fallbackInterval: Interval): SeriesRef {
   const data = node.data
+  const interval = blockInterval(data, fallbackInterval)
   switch (node.type) {
     case 'rsi': {
       const period = finite(data.period, 14)
       if (period < 2) errors.push('RSI period must be at least 2.')
-      return { indicator: 'RSI', period }
+      return { indicator: 'RSI', period, interval }
     }
     case 'sma': {
       const period = finite(data.period, 50)
       if (period < 1) errors.push('SMA period must be at least 1.')
-      return { indicator: 'SMA', period }
+      return { indicator: 'SMA', period, interval }
     }
     case 'ema': {
       const period = finite(data.period, 21)
       if (period < 1) errors.push('EMA period must be at least 1.')
-      return { indicator: 'EMA', period }
+      return { indicator: 'EMA', period, interval }
     }
     case 'priceChange': {
       const period = finite(data.period, 1)
       if (period < 1) errors.push('Price change period must be at least 1.')
-      return { indicator: 'PRICE_CHANGE', period }
+      return { indicator: 'PRICE_CHANGE', period, interval }
     }
     case 'volume': {
       const period = finite(data.period, 1)
       if (period < 1) errors.push('Volume period must be at least 1.')
-      return { indicator: 'VOLUME', period }
+      return { indicator: 'VOLUME', period, interval }
     }
     case 'macd': {
       const fast = finite(data.fast, 12)
@@ -335,14 +343,18 @@ function seriesFrom(node: FlowNode, errors: string[]): SeriesRef {
       const signal = finite(data.signalPeriod, 9)
       if (fast < 1 || slow < 1 || signal < 1) errors.push('MACD periods must be at least 1.')
       if (fast >= slow) errors.push('MACD fast period must be shorter than the slow period.')
-      return { indicator: 'MACD', fast, slow, signal }
+      return { indicator: 'MACD', fast, slow, signal, interval }
     }
     case 'price':
-      return { indicator: 'PRICE' }
+      return { indicator: 'PRICE', interval }
     default:
       errors.push(`${blockTitle(node.type)} is not a series.`)
-      return { indicator: 'PRICE' }
+      return { indicator: 'PRICE', interval }
   }
+}
+
+function blockInterval(data: BlockParams, fallback: Interval): Interval {
+  return data.interval && (INTERVALS as readonly string[]).includes(data.interval) ? data.interval : fallback
 }
 
 function incoming(edges: FlowEdge[], nodeId: string, handle: string): FlowEdge[] {

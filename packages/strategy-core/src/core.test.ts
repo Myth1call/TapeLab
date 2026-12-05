@@ -3,7 +3,7 @@ import { decideLocal, maxDrawdown, runBacktest } from './backtest'
 import { assertCircuitMatchesBoolean, circuitDecision, compileCircuit } from './compiler'
 import { booleanDecision } from './expr'
 import { compileGraph } from './graph'
-import { ema, priceChangePct, rsi, sma } from './indicators'
+import { alignSeries, ema, priceChangePct, rsi, sma } from './indicators'
 import { DOCUMENTED_AND_HEX, evalNetlist, hexToBytes, packBits, unpackBits } from './netlist'
 import { rsiMeanReversionGraph } from './template'
 import type { Candle, Expr, StrategyIR } from './types'
@@ -93,9 +93,9 @@ describe('compiler', () => {
     const compiled = compileGraph(graph.nodes, graph.edges, 'RSI Mean Reversion')
     expect(compiled.ok).toBe(true)
     if (!compiled.ok) return
-    expect(compiled.summary[0]).toContain('RSI(14) < 30')
-    expect(compiled.summary[0]).toContain('Price > SMA(50)')
-    expect(compiled.summary[1]).toContain('RSI(14) > 70')
+    expect(compiled.summary[0]).toContain('RSI(14) 1h < 30')
+    expect(compiled.summary[0]).toContain('Price 1h > SMA(50) 1h')
+    expect(compiled.summary[1]).toContain('RSI(14) 1h > 70')
     assertCircuitMatchesBoolean(compiled.ir, compiled.circuit)
     expect(compiled.circuit.nOut).toBe(2)
     expect(compiled.circuit.nIn).toBe(3)
@@ -182,6 +182,57 @@ function mulberry32(seed: number) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296
   }
 }
+
+describe('candle intervals', () => {
+  it('treats the same indicator on two timeframes as two inputs', () => {
+    const compiled = compileGraph(
+      [
+        { id: 'a', type: 'priceChange', position: { x: 0, y: 0 }, data: { period: 1, operator: 'LESS_THAN', value: -5, interval: '15m' } },
+        { id: 'b', type: 'priceChange', position: { x: 0, y: 80 }, data: { period: 1, operator: 'LESS_THAN', value: -5, interval: '1d' } },
+        { id: 'and', type: 'and', position: { x: 200, y: 40 }, data: {} },
+        { id: 'buy', type: 'buy', position: { x: 400, y: 40 }, data: {} },
+      ],
+      [
+        { id: 'e1', source: 'a', target: 'and', sourceHandle: 'out', targetHandle: 'in' },
+        { id: 'e2', source: 'b', target: 'and', sourceHandle: 'out', targetHandle: 'in' },
+        { id: 'e3', source: 'and', target: 'buy', sourceHandle: 'out', targetHandle: 'in' },
+      ],
+      'two clocks',
+    )
+    expect(compiled.ok).toBe(true)
+    if (!compiled.ok) return
+    expect(compiled.circuit.nIn).toBe(2)
+    expect(compiled.summary[0]).toContain('15m')
+    expect(compiled.summary[0]).toContain('1d')
+  })
+
+  it('reads a higher timeframe only after that candle has closed', () => {
+    const hour = 60 * 60 * 1000
+    const day = 24 * hour
+    const clock = Array.from({ length: 48 }, (_, i) => candle(i * hour, 100))
+    const daily = [candle(0, 100, 100), candle(day, 100, 50)]
+    const ir: StrategyIR = {
+      version: 1,
+      name: 'daily drop',
+      entry: {
+        action: 'BUY',
+        expr: {
+          type: 'condition',
+          left: { indicator: 'PRICE_CHANGE', period: 1, interval: '1d' },
+          operator: 'LESS_THAN',
+          right: { type: 'number', value: -40 },
+        },
+      },
+      exit: null,
+    }
+    const decisions = decideLocal(clock, ir, { byInterval: { '1d': daily }, clockInterval: '1h' })
+    expect(decisions[46]).toBe('HOLD')
+    expect(decisions[47]).toBe('BUY')
+    const aligned = alignSeries(daily, [null, -50], clock, '1d', '1h')
+    expect(aligned[46]).toBeNull()
+    expect(aligned[47]).toBe(-50)
+  })
+})
 
 function randomIr(rand: () => number, width: number): StrategyIR {
   const leaf = (index: number): Expr => ({

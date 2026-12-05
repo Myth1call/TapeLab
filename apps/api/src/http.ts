@@ -24,6 +24,7 @@ export const graphSchema = z.object({
       signalPeriod: z.number().optional(),
       operator: z.enum(['GREATER_THAN', 'LESS_THAN', 'CROSSES_ABOVE', 'CROSSES_BELOW', 'EQUALS']).nullable().optional(),
       value: z.number().optional(),
+      interval: z.enum(INTERVALS).optional(),
     }),
   })).max(80),
   edges: z.array(z.object({

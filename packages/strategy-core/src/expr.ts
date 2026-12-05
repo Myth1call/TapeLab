@@ -1,5 +1,5 @@
-import type { CompareOp, ConditionLeaf, Decision, Expr, SeriesRef, StrategyIR } from './types'
-import { buildSeriesCache, seriesKey } from './indicators'
+import type { CandleBook, CompareOp, ConditionLeaf, Decision, Expr, Interval, SeriesRef, StrategyIR } from './types'
+import { buildSeriesCache, knownIntervals, seriesKey } from './indicators'
 
 export function leafKey(leaf: ConditionLeaf): string {
   return JSON.stringify({ left: leaf.left, operator: leaf.operator, right: leaf.right })
@@ -115,16 +115,29 @@ export function leafBitsAt(
   return bits
 }
 
-export function seriesCacheForIr(ir: StrategyIR, candles: { time: number; open: number; high: number; low: number; close: number; volume: number }[]) {
+export function seriesCacheForIr(
+  ir: StrategyIR,
+  candles: { time: number; open: number; high: number; low: number; close: number; volume: number }[],
+  book?: CandleBook,
+) {
   const refs: SeriesRef[] = []
   for (const leaf of collectLeaves(ir)) {
     refs.push(leaf.left)
     if (leaf.right.type === 'series') refs.push(leaf.right.series)
   }
-  return buildSeriesCache(candles, refs)
+  return buildSeriesCache(candles, refs, book)
+}
+
+export function seriesIntervals(ir: StrategyIR): Interval[] {
+  return knownIntervals([...seriesRefsIn(ir.entry?.expr), ...seriesRefsIn(ir.exit?.expr)])
 }
 
 function describeSeries(series: SeriesRef): string {
+  const label = seriesLabel(series)
+  return series.interval ? `${label} ${series.interval}` : label
+}
+
+function seriesLabel(series: SeriesRef): string {
   switch (series.indicator) {
     case 'RSI':
       return `RSI(${series.period ?? 14})`

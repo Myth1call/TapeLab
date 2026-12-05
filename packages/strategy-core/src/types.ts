@@ -46,6 +46,7 @@ export interface SeriesRef {
   fast?: number
   slow?: number
   signal?: number
+  interval?: Interval
 }
 
 export interface ConditionLeaf {
@@ -76,6 +77,7 @@ export interface BlockParams {
   signalPeriod?: number
   operator?: CompareOp | null
   value?: number
+  interval?: Interval
 }
 
 export interface FlowNode {
@@ -116,6 +118,11 @@ export interface Candle {
   low: number
   close: number
   volume: number
+}
+
+export interface CandleBook {
+  byInterval?: Partial<Record<Interval, Candle[]>>
+  clockInterval?: Interval
 }
 
 export type Decision = 'BUY' | 'SELL' | 'HOLD'
