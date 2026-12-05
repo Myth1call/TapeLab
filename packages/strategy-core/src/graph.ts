@@ -13,6 +13,7 @@ import {
   type Interval,
   type OrderRepeat,
   type OrderSize,
+  type ProtectionRule,
   type SeriesRef,
   type StrategyIR,
 } from './types'
@@ -47,6 +48,9 @@ export function defaultParams(type: BlockType): BlockParams {
       return { interval: '1h' }
     case 'pnl':
       return { pnlScope: 'position', value: 5 }
+    case 'takeProfit':
+    case 'stopLoss':
+      return {}
     case 'buy':
       return { sizeMode: 'percent', size: 100, repeat: false }
     case 'sell':
@@ -70,6 +74,8 @@ export function blockTitle(type: BlockType): string {
     volume: 'Volume',
     price: 'Price',
     pnl: 'PnL',
+    takeProfit: 'Take Profit',
+    stopLoss: 'Stop Loss',
     gt: 'Greater Than',
     lt: 'Less Than',
     crossAbove: 'Crosses Above',
@@ -105,7 +111,7 @@ export function blockSubtitle(type: BlockType, data: BlockParams): string {
   }
   if (type === 'pnl') return `${data.pnlScope === 'lot' ? 'lot' : 'position'} +${Math.abs(data.value ?? 5)}%`
   if ((type === 'buy' || type === 'sell') && data.size != null) {
-    const sizeLabel = data.sizeMode === 'quote' ? `${data.size} USDT` : `${data.size}%`
+    const sizeLabel = data.sizeMode === 'quote' ? (type === 'sell' ? `${data.size} USDT short` : `${data.size} USDT`) : `${data.size}%`
     const repeatLabel = data.repeat ? 'each' : ''
     const limitLabel = data.repeatLimit ? `×${data.repeatLimit}` : ''
     return [sizeLabel, repeatLabel, limitLabel].filter(Boolean).join(' · ')
@@ -126,7 +132,7 @@ function opSymbol(op: CompareOp): string {
 
 export function outputKind(node: FlowNode): 'series' | 'bool' | 'none' {
   if (node.type === 'pnl') return 'bool'
-  if (node.type === 'buy' || node.type === 'sell' || node.type === 'hold') return 'none'
+  if (node.type === 'buy' || node.type === 'sell' || node.type === 'hold' || node.type === 'takeProfit' || node.type === 'stopLoss') return 'none'
   if (CONDITIONS.has(node.type) || LOGIC.has(node.type)) return 'bool'
   if (node.type === 'price') return 'series'
   return node.data.operator ? 'bool' : 'series'
@@ -139,6 +145,9 @@ export function connectionError(
   existing: FlowEdge[],
 ): string | null {
   if (source.id === target.id) return 'A block cannot connect to itself'
+  if ((target.type === 'takeProfit' || target.type === 'stopLoss') && source.type !== 'pnl') {
+    return `${blockTitle(target.type)} connects to a PnL block`
+  }
   const produced = outputKind(source)
   if (produced === 'none') return `${blockTitle(source.type)} has no output`
   const handle = targetHandle ?? ''
@@ -158,7 +167,7 @@ export function connectionError(
 function expectedInput(target: FlowNode, handle: string): 'series' | 'bool' | null {
   if (CONDITIONS.has(target.type)) return handle === 'a' || handle === 'b' ? 'series' : null
   if (target.type === 'and' || target.type === 'or' || target.type === 'not') return handle === 'in' ? 'bool' : null
-  if (target.type === 'buy' || target.type === 'sell' || target.type === 'hold') return handle === 'in' ? 'bool' : null
+  if (target.type === 'buy' || target.type === 'sell' || target.type === 'hold' || target.type === 'takeProfit' || target.type === 'stopLoss') return handle === 'in' ? 'bool' : null
   return null
 }
 
@@ -256,6 +265,7 @@ export function compileGraph(nodes: FlowNode[], edges: FlowEdge[], name: string,
   const exitExpr = sells[0] ? exprFromAction(sells[0], byId, edges, errors, buildExpr) : null
   const entrySize = buys[0] ? sizingFrom(buys[0], errors) : {}
   const exitSize = sells[0] ? sizingFrom(sells[0], errors) : {}
+  const protections = protectionsFrom(nodes, edges, byId, errors)
   if (errors.length > 0 || (!entryExpr && !exitExpr)) {
     if (!entryExpr && !exitExpr && errors.length === 0) errors.push('BUY and SELL need a connected condition.')
     return { ok: false, errors: unique(errors), warnings }
@@ -266,6 +276,7 @@ export function compileGraph(nodes: FlowNode[], edges: FlowEdge[], name: string,
     name: name.trim() || 'Untitled strategy',
     entry: entryExpr ? { action: 'BUY', expr: entryExpr, ...entrySize } : null,
     exit: exitExpr ? { action: 'SELL', expr: exitExpr, ...exitSize } : null,
+    ...(protections.length > 0 ? { protections } : {}),
   }
   try {
     const circuit = compileCircuit(ir)
@@ -274,6 +285,27 @@ export function compileGraph(nodes: FlowNode[], edges: FlowEdge[], name: string,
     errors.push(error instanceof Error ? error.message : 'Could not compile the circuit')
     return { ok: false, errors: unique(errors), warnings }
   }
+}
+
+function protectionsFrom(nodes: FlowNode[], edges: FlowEdge[], byId: Map<string, FlowNode>, errors: string[]): ProtectionRule[] {
+  const rules: ProtectionRule[] = []
+  for (const node of nodes) {
+    if (node.type !== 'takeProfit' && node.type !== 'stopLoss') continue
+    const links = incoming(edges, node.id, 'in')
+    const source = links.length === 1 ? byId.get(links[0].source) : undefined
+    if (!source || source.type !== 'pnl') {
+      errors.push(`${blockTitle(node.type)} needs a PnL block.`)
+      continue
+    }
+    const percent = Math.abs(Number(source.data.value ?? 5))
+    if (!(percent > 0)) errors.push('PnL percent must be greater than 0.')
+    rules.push({
+      kind: node.type,
+      scope: source.data.pnlScope === 'lot' ? 'lot' : 'position',
+      percent,
+    })
+  }
+  return rules
 }
 
 function exprFromAction(
@@ -448,6 +480,13 @@ export const BLOCK_CATALOG: { category: string; blocks: { type: BlockType; hint:
     ],
   },
   {
+    category: 'Exits',
+    blocks: [
+      { type: 'takeProfit', hint: 'Close from the connected PnL' },
+      { type: 'stopLoss', hint: 'Close from the connected PnL' },
+    ],
+  },
+  {
     category: 'Conditions',
     blocks: [
       { type: 'gt', hint: 'A > B, or A > value' },
@@ -469,7 +508,7 @@ export const BLOCK_CATALOG: { category: string; blocks: { type: BlockType; hint:
     category: 'Actions',
     blocks: [
       { type: 'buy', hint: 'Open a long next bar' },
-      { type: 'sell', hint: 'Close the long next bar' },
+      { type: 'sell', hint: 'Open a short, or close a long' },
       { type: 'hold', hint: 'Default. Not wired into the circuit' },
     ],
   },

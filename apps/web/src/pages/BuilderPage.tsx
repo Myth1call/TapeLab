@@ -458,29 +458,16 @@ function BlockSettings({ node }: { node: StrategyFlowNode }) {
         />
       )}
       {node.type === 'pnl' && (
-        <div className="text-xs text-mist">
-          Scope
-          <div className="mt-1 flex gap-3">
-            <button
-              className={(data.pnlScope ?? 'position') === 'position' ? 'text-white' : 'text-mist hover:text-white'}
-              onClick={() => update(node.id, { pnlScope: 'position' })}
-            >
-              Position
-            </button>
-            <button
-              className={data.pnlScope === 'lot' ? 'text-white' : 'text-mist hover:text-white'}
-              onClick={() => update(node.id, { pnlScope: 'lot' })}
-            >
-              Lot
-            </button>
-          </div>
-          <NumberField
-            label="Percent"
-            value={Math.abs(data.value ?? 5)}
-            step="0.1"
-            onChange={(value) => update(node.id, { value: Math.abs(value) })}
-          />
-        </div>
+        <ScopePercent
+          scope={data.pnlScope ?? 'position'}
+          percent={Math.abs(data.value ?? 5)}
+          note="Lot watches every open trade on its own. Only a trade that reaches this percent is closed. Position watches the average of every open trade on that side and closes them together. Connect this block to Take Profit or Stop Loss."
+          onScope={(pnlScope) => update(node.id, { pnlScope })}
+          onPercent={(value) => update(node.id, { value: Math.abs(value) })}
+        />
+      )}
+      {(node.type === 'takeProfit' || node.type === 'stopLoss') && (
+        <p className="text-xs leading-5 text-mist">Connect a PnL block. Lot or position, and the percent, come from that block. A short is closed by a Buy.</p>
       )}
       {(node.type === 'buy' || node.type === 'sell') && (
         <>
@@ -595,6 +582,32 @@ function RepeatFields({
           }}
         />
       </label>
+    </div>
+  )
+}
+
+function ScopePercent({
+  scope,
+  percent,
+  note,
+  onScope,
+  onPercent,
+}: {
+  scope: 'position' | 'lot'
+  percent: number
+  note: string
+  onScope: (scope: 'position' | 'lot') => void
+  onPercent: (value: number) => void
+}) {
+  return (
+    <div className="text-xs text-mist">
+      Scope
+      <div className="mt-1 flex gap-3">
+        <button className={scope === 'lot' ? 'text-white' : 'text-mist hover:text-white'} onClick={() => onScope('lot')}>Lot</button>
+        <button className={scope === 'position' ? 'text-white' : 'text-mist hover:text-white'} onClick={() => onScope('position')}>Position</button>
+      </div>
+      <NumberField label="Percent" value={percent} step="0.1" onChange={onPercent} />
+      <p className="mt-2 leading-5">{note}</p>
     </div>
   )
 }

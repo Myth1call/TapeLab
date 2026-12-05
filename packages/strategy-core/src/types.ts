@@ -10,6 +10,8 @@ export const BLOCK_TYPES = [
   'volume',
   'price',
   'pnl',
+  'takeProfit',
+  'stopLoss',
   'gt',
   'lt',
   'crossAbove',
@@ -84,11 +86,18 @@ export interface OrderRepeat {
   repeatLimit?: number
 }
 
+export interface ProtectionRule {
+  kind: 'takeProfit' | 'stopLoss'
+  scope: 'position' | 'lot'
+  percent: number
+}
+
 export interface StrategyIR {
   version: 1
   name: string
   entry: ({ action: 'BUY'; expr: Expr } & Partial<OrderSize> & Partial<OrderRepeat>) | null
   exit: ({ action: 'SELL'; expr: Expr } & Partial<OrderSize> & Partial<OrderRepeat>) | null
+  protections?: ProtectionRule[]
 }
 
 export interface BlockParams {
@@ -193,6 +202,7 @@ export interface ClosedTrade {
   exitFee: number
   pnl: number
   pnlPct: number
+  side: 'long' | 'short'
 }
 
 export interface OpenPosition {
@@ -201,6 +211,8 @@ export interface OpenPosition {
   quantity: number
   markPrice: number
   unrealizedPnl: number
+  unrealizedPnlPct: number
+  side: 'long' | 'short'
 }
 
 export interface EquityPoint {
@@ -227,6 +239,7 @@ export interface BacktestMetrics {
   profitFactor: number | null
   totalFees: number
   openPosition: OpenPosition | null
+  openPositions: OpenPosition[]
 }
 
 export interface BacktestSimulation {

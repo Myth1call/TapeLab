@@ -2,7 +2,7 @@ import {
   LIMITS,
   fillSizeFrom,
   startRuleRun,
-  usesPnl,
+  usesSequential,
   decodeDecision,
   inputBits,
   packBits,
@@ -157,7 +157,7 @@ export async function simulateStrategy(input: {
     exitLimit: input.ir.exit?.repeatLimit,
   }
 
-  if (usesPnl(input.ir)) {
+  if (usesSequential(input.ir)) {
     const run = startRuleRun({ candles: input.candles, ir: input.ir, book: input.book, ...sizing })
     let evalCalls = 0
     let sampleInput: Hex | undefined
@@ -202,7 +202,7 @@ export async function simulateStrategy(input: {
         processor: chain.processor,
         sampleInput,
         sampleOutput,
-        note: `TapeOut mode. ${evalCalls} combinational eval() calls ran on X Layer at block ${chain.blockNumber}, one candle at a time, because PnL depends on earlier fills. These are view calls, not paid transactions. Indicator math stayed off-chain; the circuit only combined the boolean signals.`,
+        note: `TapeOut mode. ${evalCalls} combinational eval() calls ran on X Layer at block ${chain.blockNumber}, one candle at a time, because take profit, stop loss, and PnL depend on earlier fills. These are view calls, not paid transactions. Indicator math stayed off-chain; the circuit only combined the boolean signals.`,
       },
     }
   }

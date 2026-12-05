@@ -1,15 +1,42 @@
 import { useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { Shell } from '@/components/Shell'
-import { EquityChart, PriceChart } from '@/features/backtesting/Charts'
-import { api } from '@/lib/api'
+import { EquityChart, PriceChart, type ChartTrade } from '@/features/backtesting/Charts'
+import { api, type BacktestDetail, type OpenLot } from '@/lib/api'
 import { formatNumber, formatPct, formatPrice, formatWhen, shortAddress } from '@/lib/utils'
+
+type Trade = BacktestDetail['trades'][number]
+type SortKey = 'side' | 'entryTime' | 'entryPrice' | 'exitTime' | 'exitPrice' | 'quantity' | 'fees' | 'pnl' | 'pnlPct'
+
+const COLUMNS: { key: SortKey; label: string }[] = [
+  { key: 'side', label: 'Side' },
+  { key: 'entryTime', label: 'Entry' },
+  { key: 'entryPrice', label: 'Entry px' },
+  { key: 'exitTime', label: 'Exit' },
+  { key: 'exitPrice', label: 'Exit px' },
+  { key: 'quantity', label: 'Size' },
+  { key: 'fees', label: 'Fees' },
+  { key: 'pnl', label: 'PnL' },
+  { key: 'pnlPct', label: 'PnL %' },
+]
 
 export function ResultsPage() {
   const { id } = useParams()
-  const [tab, setTab] = useState<'trades' | 'equity' | 'strategy'>('trades')
+  const [tab, setTab] = useState<'trades' | 'open' | 'equity' | 'strategy'>('trades')
+  const [sort, setSort] = useState<{ key: SortKey; dir: 'asc' | 'desc' }>({ key: 'entryTime', dir: 'asc' })
+  const [hovered, setHovered] = useState<ChartTrade | null>(null)
   const query = useQuery({ queryKey: ['backtest', id], queryFn: () => api.backtest(id!), enabled: Boolean(id) })
+  const trades = useMemo(
+    () => (query.data ? sortTrades(query.data.trades, sort.key, sort.dir) : []),
+    [query.data, sort.key, sort.dir],
+  )
+  const openLots = useMemo(() => {
+    if (!query.data) return []
+    const listed = query.data.metrics.openPositions
+    const rows = listed && listed.length > 0 ? listed : query.data.metrics.openPosition ? [query.data.metrics.openPosition] : []
+    return [...rows].sort((left, right) => left.entryTime - right.entryTime)
+  }, [query.data])
 
   if (query.isLoading) {
     return <Shell><main className="px-6 py-10 text-sm text-mist">Loading results…</main></Shell>
@@ -38,13 +65,13 @@ export function ResultsPage() {
           <Metric label="Profit factor" value={metrics.profitFactor == null ? '∞' : formatNumber(metrics.profitFactor)} />
         </div>
         <div className="min-h-[280px] flex-1">
-          <PriceChart candles={run.candles} fills={run.fills} />
+          <PriceChart candles={run.candles} fills={run.fills} trades={run.trades} hovered={hovered} />
         </div>
         <div className="shrink-0 border-t border-ink-700">
           <div className="flex h-10 items-center gap-5 px-4 text-sm">
-            {(['trades', 'equity', 'strategy'] as const).map((item) => (
-              <button key={item} className={tab === item ? 'border-b-2 border-white pb-2 pt-2 capitalize' : 'capitalize text-mist'} onClick={() => setTab(item)}>
-                {item === 'trades' ? 'Order history' : item === 'equity' ? 'Equity' : 'Info'}
+            {(['trades', 'open', 'equity', 'strategy'] as const).map((item) => (
+              <button key={item} className={tab === item ? 'border-b-2 border-white pb-2 pt-2' : 'text-mist'} onClick={() => setTab(item)}>
+                {item === 'trades' ? 'Order history' : item === 'open' ? `Open${openLots.length > 0 ? ` ${openLots.length}` : ''}` : item === 'equity' ? 'Equity' : 'Info'}
               </button>
             ))}
           </div>
@@ -61,19 +88,33 @@ export function ResultsPage() {
             {tab === 'trades' && (
               <>
               <table className="w-full min-w-[720px] text-left text-xs">
-                <thead className="text-mist">
+                <thead className="sticky top-0 bg-black text-mist">
                   <tr>
-                    {['Entry', 'Entry px', 'Exit', 'Exit px', 'Size', 'Fees', 'PnL', 'PnL %'].map((heading) => (
-                      <th key={heading} className="pb-2 pr-3 font-medium">{heading}</th>
+                    {COLUMNS.map((column) => (
+                      <th key={column.key} className="pb-2 pr-3 font-medium" aria-sort={sort.key === column.key ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+                        <button
+                          type="button"
+                          className={sort.key === column.key ? 'text-white' : 'hover:text-white'}
+                          onClick={() => setSort((current) => current.key === column.key ? { key: column.key, dir: current.dir === 'asc' ? 'desc' : 'asc' } : { key: column.key, dir: 'asc' })}
+                        >
+                          {column.label}{sort.key === column.key ? (sort.dir === 'asc' ? ' ↑' : ' ↓') : ''}
+                        </button>
+                      </th>
                     ))}
                   </tr>
                 </thead>
                 <tbody>
-                  {run.trades.map((trade) => (
-                    <tr key={`${trade.entryTime}-${trade.exitTime}`} className="border-t border-ink-700">
-                      <td className="py-2 pr-3">{formatWhen(trade.entryTime)}</td>
+                  {trades.map((trade) => (
+                    <tr
+                      key={`${trade.side ?? 'long'}-${trade.entryTime}-${trade.exitTime}-${trade.quantity}`}
+                      className="border-t border-ink-700"
+                      onMouseEnter={() => setHovered(closedHover(trade))}
+                      onMouseLeave={() => setHovered(null)}
+                    >
+                      <td className="py-2 pr-3">{trade.side === 'short' ? 'Short' : 'Long'}</td>
+                      <td className="py-2 pr-3"><span className={trade.side === 'short' ? 'text-sell' : 'text-buy'}>{trade.side === 'short' ? 'Sell' : 'Buy'}</span> {formatWhen(trade.entryTime)}</td>
                       <td className="py-2 pr-3 font-mono">{formatPrice(trade.entryPrice)}</td>
-                      <td className="py-2 pr-3">{formatWhen(trade.exitTime)}</td>
+                      <td className="py-2 pr-3"><span className={trade.side === 'short' ? 'text-buy' : 'text-sell'}>{trade.side === 'short' ? 'Buy' : 'Sell'}</span> {formatWhen(trade.exitTime)}</td>
                       <td className="py-2 pr-3 font-mono">{formatPrice(trade.exitPrice)}</td>
                       <td className="py-2 pr-3 font-mono">{formatNumber(trade.quantity, 6)}</td>
                       <td className="py-2 pr-3 font-mono">{formatNumber(trade.entryFee + trade.exitFee, 4)}</td>
@@ -83,18 +124,84 @@ export function ResultsPage() {
                   ))}
                 </tbody>
               </table>
-              {metrics.openPosition && (
-                <p className="pt-3 text-xs text-mist">
-                  Open {formatWhen(metrics.openPosition.entryTime)} · {formatPrice(metrics.openPosition.entryPrice)} · {formatNumber(metrics.openPosition.unrealizedPnl)} USDT
-                </p>
-              )}
               </>
+            )}
+            {tab === 'open' && (
+              openLots.length === 0 ? (
+                <p className="py-3 text-xs text-mist">No open position.</p>
+              ) : (
+                <table className="w-full min-w-[640px] text-left text-xs">
+                  <thead className="sticky top-0 bg-black text-mist">
+                    <tr>
+                      {['Side', 'Entry', 'Entry px', 'Size', 'Mark', 'Unrealized', 'Unrealized %'].map((label) => (
+                        <th key={label} className="pb-2 pr-3 font-medium">{label}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {openLots.map((lot) => (
+                      <tr
+                        key={`${lot.side ?? 'long'}-${lot.entryTime}-${lot.quantity}`}
+                        className="border-t border-ink-700"
+                        onMouseEnter={() => setHovered(openHover(lot, run.candles[run.candles.length - 1]?.[0] ?? lot.entryTime))}
+                        onMouseLeave={() => setHovered(null)}
+                      >
+                        <td className="py-2 pr-3">{lot.side === 'short' ? 'Short' : 'Long'}</td>
+                        <td className="py-2 pr-3"><span className={lot.side === 'short' ? 'text-sell' : 'text-buy'}>{lot.side === 'short' ? 'Sell' : 'Buy'}</span> {formatWhen(lot.entryTime)}</td>
+                        <td className="py-2 pr-3 font-mono">{formatPrice(lot.entryPrice)}</td>
+                        <td className="py-2 pr-3 font-mono">{formatNumber(lot.quantity, 6)}</td>
+                        <td className="py-2 pr-3 font-mono">{formatPrice(lot.markPrice)}</td>
+                        <td className={`py-2 pr-3 font-mono ${lot.unrealizedPnl >= 0 ? 'text-buy' : 'text-sell'}`}>{formatNumber(lot.unrealizedPnl)}</td>
+                        <td className={`py-2 font-mono ${lot.unrealizedPnl >= 0 ? 'text-buy' : 'text-sell'}`}>{lot.unrealizedPnlPct == null ? '—' : formatPct(lot.unrealizedPnlPct)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )
             )}
           </div>
         </div>
       </div>
     </Shell>
   )
+}
+
+function closedHover(trade: Trade): ChartTrade {
+  return {
+    entryTime: trade.entryTime,
+    entryPrice: trade.entryPrice,
+    exitTime: trade.exitTime,
+    exitPrice: trade.exitPrice,
+    side: trade.side,
+  }
+}
+
+function openHover(lot: OpenLot, lastTime: number): ChartTrade {
+  return {
+    entryTime: lot.entryTime,
+    entryPrice: lot.entryPrice,
+    exitTime: lastTime,
+    exitPrice: lot.markPrice,
+    side: lot.side,
+    open: true,
+  }
+}
+
+function sortTrades(trades: Trade[], key: SortKey, dir: 'asc' | 'desc'): Trade[] {
+  const sign = dir === 'asc' ? 1 : -1
+  return [...trades].sort((left, right) => {
+    const a = sortValue(left, key)
+    const b = sortValue(right, key)
+    if (a < b) return -1 * sign
+    if (a > b) return 1 * sign
+    return 0
+  })
+}
+
+function sortValue(trade: Trade, key: SortKey): number | string {
+  if (key === 'side') return trade.side === 'short' ? 'short' : 'long'
+  if (key === 'fees') return trade.entryFee + trade.exitFee
+  return trade[key]
 }
 
 function Metric({ label, value, tone }: { label: string; value: string; tone?: number }) {

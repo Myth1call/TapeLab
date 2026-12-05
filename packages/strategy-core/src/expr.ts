@@ -201,6 +201,12 @@ export function describeStrategy(ir: StrategyIR): string[] {
   const lines: string[] = []
   if (ir.entry) lines.push(`BUY when ${describeExpr(ir.entry.expr)}`)
   if (ir.exit) lines.push(`SELL when ${describeExpr(ir.exit.expr)}`)
+  for (const rule of ir.protections ?? []) {
+    const name = rule.kind === 'stopLoss' ? 'Stop loss' : 'Take profit'
+    const sign = rule.kind === 'stopLoss' ? '-' : '+'
+    const scope = rule.scope === 'lot' ? `each open lot that reaches ${sign}${rule.percent}%` : `the whole position at ${sign}${rule.percent}%`
+    lines.push(`${name} closes ${scope}`)
+  }
   lines.push('HOLD when neither side fires, or when both fire together')
   return lines
 }

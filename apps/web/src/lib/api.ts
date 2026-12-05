@@ -114,6 +114,16 @@ export interface CalldataInfo {
   calldata: `0x${string}`
 }
 
+export interface OpenLot {
+  entryTime: number
+  entryPrice: number
+  quantity: number
+  markPrice: number
+  unrealizedPnl: number
+  unrealizedPnlPct?: number
+  side?: 'long' | 'short'
+}
+
 export interface BacktestDetail {
   id: string
   mode: 'demo' | 'tapeout'
@@ -130,13 +140,8 @@ export interface BacktestDetail {
     winRatePct: number
     profitFactor: number | null
     totalFees: number
-    openPosition: {
-      entryTime: number
-      entryPrice: number
-      quantity: number
-      markPrice: number
-      unrealizedPnl: number
-    } | null
+    openPosition: OpenLot | null
+    openPositions?: OpenLot[]
   }
   trades: {
     entryTime: number
@@ -148,6 +153,7 @@ export interface BacktestDetail {
     exitFee: number
     pnl: number
     pnlPct: number
+    side?: 'long' | 'short'
   }[]
   equity: { time: number; value: number }[]
   candles: [number, number, number, number, number][]

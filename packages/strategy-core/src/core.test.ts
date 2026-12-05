@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { decideLocal, maxDrawdown, runBacktest } from './backtest'
+import { decideLocal, maxDrawdown, runBacktest, startRuleRun } from './backtest'
 import { assertCircuitMatchesBoolean, circuitDecision, compileCircuit } from './compiler'
 import { booleanDecision } from './expr'
 import { compileGraph } from './graph'
@@ -99,6 +99,35 @@ describe('compiler', () => {
     assertCircuitMatchesBoolean(compiled.ir, compiled.circuit)
     expect(compiled.circuit.nOut).toBe(2)
     expect(compiled.circuit.nIn).toBe(3)
+  })
+
+  it('reads take profit and stop loss from the connected PnL block', () => {
+    const compiled = compileGraph(
+      [
+        { id: 'pc', type: 'priceChange', position: { x: 0, y: 0 }, data: { period: 1, operator: 'LESS_THAN', value: -2, interval: '1h' } },
+        { id: 'sell', type: 'sell', position: { x: 220, y: 0 }, data: { sizeMode: 'quote', size: 100, repeat: true } },
+        { id: 'pnlTp', type: 'pnl', position: { x: 0, y: 120 }, data: { pnlScope: 'lot', value: 5 } },
+        { id: 'tp', type: 'takeProfit', position: { x: 220, y: 120 }, data: {} },
+        { id: 'pnlSl', type: 'pnl', position: { x: 0, y: 220 }, data: { pnlScope: 'position', value: 3 } },
+        { id: 'sl', type: 'stopLoss', position: { x: 220, y: 220 }, data: {} },
+      ],
+      [
+        { id: 'e', source: 'pc', target: 'sell', targetHandle: 'in' },
+        { id: 'tpEdge', source: 'pnlTp', target: 'tp', targetHandle: 'in' },
+        { id: 'slEdge', source: 'pnlSl', target: 'sl', targetHandle: 'in' },
+      ],
+      'shorts',
+    )
+    expect(compiled.ok).toBe(true)
+    if (!compiled.ok) return
+    expect(compiled.circuit.nOut).toBe(2)
+    expect(compiled.circuit.nIn).toBe(1)
+    expect(compiled.ir.protections).toEqual([
+      { kind: 'takeProfit', scope: 'lot', percent: 5 },
+      { kind: 'stopLoss', scope: 'position', percent: 3 },
+    ])
+    expect(compiled.summary.join('\n')).toContain('Take profit closes each open lot that reaches +5%')
+    expect(compiled.summary.join('\n')).toContain('Stop loss closes the whole position at -3%')
   })
 })
 
@@ -262,6 +291,284 @@ describe('backtest', () => {
     expect(result.trades[0].quantity * result.trades[0].exitPrice).toBeCloseTo(105)
     expect(result.trades[1].quantity * result.trades[1].exitPrice).toBeCloseTo(105)
     expect(result.metrics.openPosition).toBeNull()
+  })
+
+  it('opens a 100 USDT short when a quote sell fires with no long', () => {
+    const result = runBacktest({
+      candles: [candle(0, 100), candle(1, 100), candle(2, 90)],
+      decisions: ['SELL', 'HOLD', 'HOLD'],
+      initialCapital: 1000,
+      feeRate: 0,
+      positionSize: 1,
+      exitSize: { mode: 'quote', value: 100 },
+    })
+    expect(result.fills).toEqual([{ time: 1, side: 'SELL', price: 100 }])
+    expect(result.metrics.openPosition?.side).toBe('short')
+    expect(result.metrics.openPosition?.quantity).toBeCloseTo(1)
+    expect(result.metrics.openPosition?.unrealizedPnl).toBeCloseTo(10)
+    expect(result.metrics.finalCapital).toBeCloseTo(1010)
+  })
+
+  it('covers the newest short lot once it is 5% in profit', () => {
+    const ir: StrategyIR = {
+      version: 1,
+      name: 'short lots',
+      entry: { action: 'BUY', expr: { type: 'pnl', scope: 'lot', percent: 5 }, sizeMode: 'percent', size: 100, repeat: true },
+      exit: {
+        action: 'SELL',
+        expr: {
+          type: 'condition',
+          left: { indicator: 'PRICE_CHANGE', period: 1 },
+          operator: 'LESS_THAN',
+          right: { type: 'number', value: -10 },
+        },
+        sizeMode: 'quote',
+        size: 100,
+        repeat: true,
+      },
+    }
+    const result = runBacktest({
+      candles: [
+        candle(0, 100),
+        candle(1, 80),
+        candle(2, 80, 90),
+        candle(3, 90, 80),
+        candle(4, 80, 76),
+        candle(5, 76),
+        candle(6, 76),
+      ],
+      ir,
+      initialCapital: 1000,
+      feeRate: 0,
+      positionSize: 1,
+      entrySize: { mode: 'percent', value: 100 },
+      exitSize: { mode: 'quote', value: 100 },
+      entryRepeat: true,
+      exitRepeat: true,
+    })
+    expect(result.fills.map((fill) => fill.side)).toEqual(['SELL', 'SELL', 'BUY', 'BUY'])
+    expect(result.trades.map((trade) => trade.side)).toEqual(['short', 'short'])
+    expect(result.trades.map((trade) => trade.entryPrice)).toEqual([80, 80])
+    expect(result.trades[0].pnl).toBeCloseTo(5)
+    expect(result.trades[1].pnl).toBeCloseTo(5)
+    expect(result.metrics.openPosition).toBeNull()
+    expect(result.metrics.finalCapital).toBeCloseTo(1010)
+  })
+
+  it('lot take profit closes every short that reached 5% on its own entry', () => {
+    const ir: StrategyIR = {
+      version: 1,
+      name: 'short take profit',
+      entry: null,
+      exit: {
+        action: 'SELL',
+        expr: {
+          type: 'condition',
+          left: { indicator: 'PRICE_CHANGE', period: 1 },
+          operator: 'LESS_THAN',
+          right: { type: 'number', value: -10 },
+        },
+        sizeMode: 'quote',
+        size: 100,
+        repeat: true,
+      },
+      protections: [{ kind: 'takeProfit', scope: 'lot', percent: 5 }],
+    }
+    const result = runBacktest({
+      candles: [
+        candle(0, 100),
+        candle(1, 80),
+        candle(2, 80, 90),
+        candle(3, 90, 80),
+        candle(4, 80, 76),
+        candle(5, 76),
+        candle(6, 76),
+      ],
+      ir,
+      initialCapital: 1000,
+      feeRate: 0,
+      positionSize: 1,
+      exitSize: { mode: 'quote', value: 100 },
+      exitRepeat: true,
+    })
+    expect(result.fills.map((fill) => fill.side)).toEqual(['SELL', 'SELL', 'BUY', 'BUY'])
+    expect(result.fills.filter((fill) => fill.side === 'BUY').map((fill) => fill.time)).toEqual([5, 5])
+    expect(result.trades.map((trade) => trade.side)).toEqual(['short', 'short'])
+    expect(result.trades.map((trade) => trade.entryPrice)).toEqual([80, 80])
+    expect(result.trades[0].pnl).toBeCloseTo(5)
+    expect(result.trades[1].pnl).toBeCloseTo(5)
+    expect(result.metrics.openPosition).toBeNull()
+  })
+
+  it('lot take profit closes only the short that reached 5% and leaves the newer one open', () => {
+    const ir: StrategyIR = {
+      version: 1,
+      name: 'one short',
+      entry: null,
+      exit: {
+        action: 'SELL',
+        expr: {
+          type: 'condition',
+          left: { indicator: 'PRICE' },
+          operator: 'GREATER_THAN',
+          right: { type: 'number', value: 0 },
+        },
+        sizeMode: 'quote',
+        size: 100,
+        repeat: true,
+      },
+      protections: [{ kind: 'takeProfit', scope: 'lot', percent: 5 }],
+    }
+    const candles = [candle(0, 110), candle(1, 100), candle(2, 96), candle(3, 95), candle(4, 95)]
+    const run = startRuleRun({
+      candles,
+      ir,
+      initialCapital: 1000,
+      feeRate: 0,
+      positionSize: 1,
+      exitSize: { mode: 'quote', value: 100 },
+      exitRepeat: true,
+    })
+    run.apply(0, 'SELL', false)
+    run.apply(1, 'SELL', false)
+    run.apply(2, 'HOLD', false)
+    run.apply(3, 'HOLD', false)
+    const result = run.finish()
+    expect(result.trades).toHaveLength(1)
+    expect(result.trades[0].side).toBe('short')
+    expect(result.trades[0].entryPrice).toBeCloseTo(100)
+    expect(result.trades[0].exitPrice).toBeCloseTo(95)
+    expect(result.trades[0].pnl).toBeCloseTo(5)
+    expect(result.fills.filter((fill) => fill.side === 'BUY')).toEqual([{ time: 4, side: 'BUY', price: 95 }])
+    expect(result.metrics.openPosition?.side).toBe('short')
+    expect(result.metrics.openPosition?.entryPrice).toBeCloseTo(96)
+    expect(result.metrics.openPosition?.quantity).toBeCloseTo(100 / 96)
+    expect(result.metrics.openPositions).toHaveLength(1)
+    expect(result.metrics.openPositions[0].entryPrice).toBeCloseTo(96)
+    expect(result.metrics.openPositions[0].unrealizedPnl).toBeCloseTo(100 / 96)
+  })
+
+  it('stop loss covers a short with a buy when price rises 5%', () => {
+    const ir: StrategyIR = {
+      version: 1,
+      name: 'short stop',
+      entry: null,
+      exit: {
+        action: 'SELL',
+        expr: {
+          type: 'condition',
+          left: { indicator: 'PRICE_CHANGE', period: 1 },
+          operator: 'LESS_THAN',
+          right: { type: 'number', value: -10 },
+        },
+        sizeMode: 'quote',
+        size: 100,
+        repeat: true,
+      },
+      protections: [{ kind: 'stopLoss', scope: 'lot', percent: 5 }],
+    }
+    const result = runBacktest({
+      candles: [candle(0, 100), candle(1, 80), candle(2, 80, 84), candle(3, 84)],
+      ir,
+      initialCapital: 1000,
+      feeRate: 0,
+      positionSize: 1,
+      exitSize: { mode: 'quote', value: 100 },
+      exitRepeat: true,
+    })
+    expect(result.fills).toEqual([
+      { time: 2, side: 'SELL', price: 80 },
+      { time: 3, side: 'BUY', price: 84 },
+    ])
+    expect(result.trades[0].side).toBe('short')
+    expect(result.trades[0].pnl).toBeCloseTo(-5)
+    expect(result.metrics.openPosition).toBeNull()
+  })
+
+  it('position take profit closes every open short in one buy', () => {
+    const ir: StrategyIR = {
+      version: 1,
+      name: 'basket',
+      entry: null,
+      exit: {
+        action: 'SELL',
+        expr: {
+          type: 'condition',
+          left: { indicator: 'PRICE' },
+          operator: 'GREATER_THAN',
+          right: { type: 'number', value: 0 },
+        },
+        sizeMode: 'quote',
+        size: 100,
+        repeat: true,
+      },
+      protections: [{ kind: 'takeProfit', scope: 'position', percent: 5 }],
+    }
+    const candles = [candle(0, 100), candle(1, 100), candle(2, 100, 95), candle(3, 95)]
+    const run = startRuleRun({
+      candles,
+      ir,
+      initialCapital: 1000,
+      feeRate: 0,
+      positionSize: 1,
+      exitSize: { mode: 'quote', value: 100 },
+      exitRepeat: true,
+    })
+    run.apply(0, 'SELL', false)
+    run.apply(1, 'SELL', false)
+    run.apply(2, 'HOLD', false)
+    const result = run.finish()
+    expect(result.fills.map((fill) => fill.side)).toEqual(['SELL', 'SELL', 'BUY'])
+    expect(result.trades).toHaveLength(1)
+    expect(result.trades[0].side).toBe('short')
+    expect(result.trades[0].quantity).toBeCloseTo(2)
+    expect(result.trades[0].entryPrice).toBeCloseTo(100)
+    expect(result.trades[0].pnl).toBeCloseTo(10)
+    expect(result.metrics.openPosition).toBeNull()
+  })
+
+  it('lot take profit sells only the long that reached 5% and leaves the newer long open', () => {
+    const ir: StrategyIR = {
+      version: 1,
+      name: 'long lots',
+      entry: {
+        action: 'BUY',
+        expr: {
+          type: 'condition',
+          left: { indicator: 'PRICE' },
+          operator: 'GREATER_THAN',
+          right: { type: 'number', value: 0 },
+        },
+        sizeMode: 'quote',
+        size: 100,
+        repeat: true,
+      },
+      exit: null,
+      protections: [{ kind: 'takeProfit', scope: 'lot', percent: 5 }],
+    }
+    const candles = [candle(0, 100), candle(1, 100), candle(2, 102), candle(3, 105), candle(4, 105)]
+    const run = startRuleRun({
+      candles,
+      ir,
+      initialCapital: 1000,
+      feeRate: 0,
+      positionSize: 1,
+      entrySize: { mode: 'quote', value: 100 },
+      entryRepeat: true,
+    })
+    run.apply(0, 'BUY', false)
+    run.apply(1, 'BUY', false)
+    run.apply(2, 'HOLD', false)
+    run.apply(3, 'HOLD', false)
+    const result = run.finish()
+    expect(result.fills.map((fill) => fill.side)).toEqual(['BUY', 'BUY', 'SELL'])
+    expect(result.trades).toHaveLength(1)
+    expect(result.trades[0].side).toBe('long')
+    expect(result.trades[0].entryPrice).toBeCloseTo(100)
+    expect(result.trades[0].pnl).toBeCloseTo(5)
+    expect(result.metrics.openPosition?.side).toBe('long')
+    expect(result.metrics.openPosition?.entryPrice).toBeCloseTo(102)
+    expect(result.metrics.openPosition?.quantity).toBeCloseTo(100 / 102)
   })
 
   it('ignores a sell while flat and keeps a single long-only position', () => {

@@ -10,6 +10,8 @@ const tone: Record<string, string> = {
   volume: 'border-sky-400/50',
   price: 'border-sky-400/50',
   pnl: 'border-tape/60',
+  takeProfit: 'border-buy/70',
+  stopLoss: 'border-sell/70',
   gt: 'border-tape/60',
   lt: 'border-tape/60',
   crossAbove: 'border-tape/60',
@@ -29,7 +31,8 @@ const actions = new Set(['buy', 'sell', 'hold'])
 
 export function StrategyNode({ type, data, selected }: { type?: string; data: BlockParams; selected?: boolean }) {
   const block = (type ?? 'price') as BlockType
-  const series = block !== 'pnl' && !data.operator && !conditions.has(block) && !logic.has(block) && !actions.has(block)
+  const exits = block === 'takeProfit' || block === 'stopLoss'
+  const series = block !== 'pnl' && !exits && !data.operator && !conditions.has(block) && !logic.has(block) && !actions.has(block)
   const booleanOut = Boolean(data.operator) || conditions.has(block) || logic.has(block) || block === 'pnl'
   const subtitle = blockSubtitle(block, data)
   return (
@@ -40,7 +43,7 @@ export function StrategyNode({ type, data, selected }: { type?: string; data: Bl
           <Handle id="b" type="target" position={Position.Left} style={{ top: 40 }} className="!h-2.5 !w-2.5 !border-0 !bg-tape" />
         </>
       )}
-      {(logic.has(block) || actions.has(block)) && (
+      {(logic.has(block) || actions.has(block) || exits) && (
         <Handle id="in" type="target" position={Position.Left} className="!h-2.5 !w-2.5 !border-0 !bg-violet-300" />
       )}
       <div className="text-sm font-semibold">{blockTitle(block)}</div>
