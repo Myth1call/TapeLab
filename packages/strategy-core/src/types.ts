@@ -26,6 +26,7 @@ export const BLOCK_TYPES = [
 ] as const
 
 export type BlockType = (typeof BLOCK_TYPES)[number]
+export type VolumeType = 'current' | 'average' | 'relative'
 
 export type CompareOp =
   | 'GREATER_THAN'
@@ -43,6 +44,15 @@ export type IndicatorKind =
   | 'VOLUME'
   | 'PRICE'
 
+export type PriceSource =
+  | 'close'
+  | 'open'
+  | 'high'
+  | 'low'
+  | 'hl2'
+  | 'hlc3'
+  | 'ohlc4'
+
 export interface SeriesRef {
   indicator: IndicatorKind
   period?: number
@@ -50,6 +60,8 @@ export interface SeriesRef {
   slow?: number
   signal?: number
   interval?: Interval
+  volumeType?: VolumeType
+  source?: PriceSource
 }
 
 export interface ConditionLeaf {
@@ -109,11 +121,15 @@ export interface BlockParams {
   operator?: CompareOp | null
   value?: number
   interval?: Interval
+  volumeType?: VolumeType
   sizeMode?: SizeMode
   size?: number
   repeat?: boolean
   repeatLimit?: number | null
   pnlScope?: 'position' | 'lot'
+  source?: PriceSource
+  overbought?: number
+  oversold?: number
 }
 
 export interface FlowNode {

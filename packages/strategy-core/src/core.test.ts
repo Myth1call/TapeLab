@@ -93,9 +93,9 @@ describe('compiler', () => {
     const compiled = compileGraph(graph.nodes, graph.edges, 'RSI Mean Reversion')
     expect(compiled.ok).toBe(true)
     if (!compiled.ok) return
-    expect(compiled.summary[0]).toContain('RSI(14) 1h < 30')
+    expect(compiled.summary[0]).toContain('RSI(14, CLOSE) 1h < 30')
     expect(compiled.summary[0]).toContain('Price 1h > SMA(50) 1h')
-    expect(compiled.summary[1]).toContain('RSI(14) 1h > 70')
+    expect(compiled.summary[1]).toContain('RSI(14, CLOSE) 1h > 70')
     assertCircuitMatchesBoolean(compiled.ir, compiled.circuit)
     expect(compiled.circuit.nOut).toBe(2)
     expect(compiled.circuit.nIn).toBe(3)

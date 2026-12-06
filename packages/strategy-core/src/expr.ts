@@ -170,8 +170,12 @@ function describeSeries(series: SeriesRef): string {
 
 function seriesLabel(series: SeriesRef): string {
   switch (series.indicator) {
-    case 'RSI':
-      return `RSI(${series.period ?? 14})`
+    case 'RSI': {
+      const period = series.period ?? 14
+      const source = series.source ?? 'close'
+
+      return `RSI(${period}, ${source.toUpperCase()})`
+    }
     case 'SMA':
       return `SMA(${series.period ?? 20})`
     case 'EMA':
@@ -180,8 +184,20 @@ function seriesLabel(series: SeriesRef): string {
       return `MACD(${series.fast ?? 12},${series.slow ?? 26},${series.signal ?? 9})`
     case 'PRICE_CHANGE':
       return `Price change(${series.period ?? 1})`
-    case 'VOLUME':
-      return series.period && series.period > 1 ? `Volume SMA(${series.period})` : 'Volume'
+    case 'VOLUME': {
+      const volumeType = series.volumeType ??
+        ((series.period ?? 1) <= 1 ? 'current' : 'average')
+
+      if (volumeType === 'relative') {
+        return `Relative Volume(${series.period ?? 20})`
+      }
+
+      if (volumeType === 'average') {
+        return `Average Volume(${series.period ?? 20})`
+      }
+
+      return 'Current Volume'
+    }
     case 'PRICE':
       return 'Price'
     default:
@@ -199,9 +215,22 @@ const OP_TEXT: Record<CompareOp, string> = {
 
 function describeRight(leaf: ConditionLeaf): string {
   if (leaf.right.type === 'number') {
-    const suffix = leaf.left.indicator === 'PRICE_CHANGE' ? '%' : ''
+    let suffix = ''
+
+    if (leaf.left.indicator === 'PRICE_CHANGE') {
+      suffix = '%'
+    }
+
+    if (
+      leaf.left.indicator === 'VOLUME' &&
+      leaf.left.volumeType === 'relative'
+    ) {
+      suffix = '×'
+    }
+
     return `${leaf.right.value}${suffix}`
   }
+
   return describeSeries(leaf.right.series)
 }
 
@@ -211,6 +240,29 @@ export function describeExpr(expr: Expr): string {
     const magnitude = Math.abs(expr.right.value)
     const direction = expr.operator === 'GREATER_THAN' ? 'rises' : expr.operator === 'LESS_THAN' ? 'falls' : 'equals'
     return `${describeSeries(expr.left)} ${direction} ${magnitude}%`
+  }
+  if (
+  expr.type === 'condition' &&
+  expr.left.indicator === 'PRICE_CHANGE' &&
+  expr.right.type === 'number') {
+    const value = expr.right.value
+    const magnitude = Math.abs(value)
+
+    if (
+      expr.operator === 'GREATER_THAN' &&
+      value > 0
+    ) {
+      return `${describeSeries(expr.left)} increases by more than ${magnitude}%`
+    }
+
+    if (
+      expr.operator === 'LESS_THAN' &&
+      value < 0
+    ) {
+      return `${describeSeries(expr.left)} decreases by more than ${magnitude}%`
+    }
+
+    return `${describeSeries(expr.left)} ${OP_TEXT[expr.operator]} ${value}%`
   }
   if (expr.type === 'condition') {
     return `${describeSeries(expr.left)} ${OP_TEXT[expr.operator]} ${describeRight(expr)}`

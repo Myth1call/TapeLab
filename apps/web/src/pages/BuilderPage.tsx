@@ -14,6 +14,7 @@ import {
   type SizeMode,
   type FlowEdge,
   type FlowNode,
+  type PriceSource,
 } from '@tapelab/strategy-core'
 import { processorAbi } from '@tapelab/tapeout/abi'
 import { xLayer } from '@tapelab/tapeout/chain'
@@ -45,6 +46,8 @@ import { StrategyNode } from '@/features/strategy-builder/nodes'
 import { api } from '@/lib/api'
 import { wagmiConfig } from '@/lib/wagmi'
 import { useBuilderStore, type StrategyFlowNode } from '@/stores/builder'
+import { FieldLabel } from '@/components/ui/FieldLabel'
+import { NumericInput } from '@/components/ui/NumericInput'
 
 const nodeTypes = Object.fromEntries(BLOCK_TYPES.map((type) => [type, StrategyNode])) as NodeTypes
 const VENUE_LABELS: { id: Venue; label: string }[] = [
@@ -392,11 +395,12 @@ function Canvas({ onSelect }: { onSelect: (id: string | null) => void }) {
   )
 }
 
+
 function BlockSettings({ node }: { node: StrategyFlowNode }) {
   const update = useBuilderStore((state) => state.updateNodeData)
   const fallback = useBuilderStore((state) => state.settings.interval)
-  const edges = useBuilderStore((state) => state.edges)
   const nodes = useBuilderStore((state) => state.nodes)
+  const edges = useBuilderStore((state) => state.edges)
   const data = node.data
   const sourceId = edges.find((edge) => edge.target === node.id)?.source
   const source = nodes.find((item) => item.id === sourceId)
@@ -406,25 +410,121 @@ function BlockSettings({ node }: { node: StrategyFlowNode }) {
       : source?.type === 'pnl' && source.data.pnlScope === 'lot'
         ? 'lot'
         : 'position'
-  const series = ['rsi', 'sma', 'ema', 'priceChange', 'volume', 'macd', 'price'].includes(node.type)
-  const indicator = ['rsi', 'sma', 'ema', 'priceChange', 'volume', 'macd'].includes(node.type)
-  const comparable = ['rsi', 'sma', 'ema', 'volume', 'macd'].includes(node.type)
-  const threshold = ['gt', 'lt', 'eq'].includes(node.type) || (Boolean(data.operator) && node.type !== 'priceChange')
+  const series = [
+    'rsi',
+    'sma',
+    'ema',
+    'priceChange',
+    'volume',
+    'macd',
+    'price',
+  ].includes(node.type)
+  const indicator = [
+    'rsi',
+    'sma',
+    'ema',
+    'priceChange',
+    'volume',
+    'macd',
+  ].includes(node.type)
+  const legacyRsi =
+    node.type === 'rsi' &&
+    (
+      Boolean(data.operator) ||
+      edges.some(
+        (edge) =>
+          edge.source === node.id &&
+          (edge.sourceHandle == null || edge.sourceHandle === 'out'),
+      )
+    )
+  const comparable =
+    ['sma', 'ema', 'volume', 'macd'].includes(node.type) ||
+    legacyRsi
   const interval = data.interval ?? fallback
+
+  const volumeType =
+    data.volumeType ??
+    ((data.period ?? 1) <= 1 ? 'current' : 'average')
+
+  const isComparison = [
+    'gt',
+    'lt',
+    'eq',
+    'crossAbove',
+    'crossBelow',
+  ].includes(node.type)
+
+  const inputA = edges.find(
+    (edge) =>
+      edge.target === node.id &&
+      edge.targetHandle === 'a'
+  )
+
+  const inputB = edges.find(
+    (edge) =>
+      edge.target === node.id &&
+      edge.targetHandle === 'b'
+  )
+
+  const sourceA = nodes.find(
+    (item) => item.id === inputA?.source
+  )
+
+  const priceTarget =
+    sourceA?.type === 'price' &&
+    sourceA.data.value != null &&
+    !inputB
+      ? sourceA.data.value
+      : undefined
+
+  const threshold =
+    (
+      ['gt', 'lt', 'eq'].includes(node.type) &&
+      !inputB &&
+      priceTarget == null
+    ) ||
+    (
+      comparable &&
+      Boolean(data.operator)
+    )
+
+  const selectClass =
+    'h-10 w-full rounded-md border border-ink-700 bg-ink-950 px-3 text-sm text-white outline-none focus:border-white'
+
   return (
-    <div className="space-y-3">
+    <div className="space-y-5">
+
+      {/* Block title */}
       <div className="flex h-10 items-center border-b border-ink-700 text-sm">
-        <span className="border-b-2 border-white px-1 pb-2 pt-2">{blockTitle(node.type)}</span>
+        <span className="border-b-2 border-white px-1 pb-2 pt-2">
+          {blockTitle(node.type)}
+        </span>
       </div>
+
+      {/* Timeframe */}
       {series && (
-        <div className="text-xs text-mist">
-          Candles
-          <div className="mt-1 flex gap-3">
+        <div className="space-y-2">
+
+          <FieldLabel
+            label="Timeframe"
+            hint="Time interval of each candle used for calculations."
+          />
+
+          <div className="flex gap-2">
             {INTERVALS.map((item) => (
               <button
                 key={item}
-                className={item === interval ? 'text-white' : 'text-mist hover:text-white'}
-                onClick={() => update(node.id, { interval: item as Interval })}
+                type="button"
+                className={`rounded-full px-3 py-2 text-xs font-medium transition-colors ${
+                  item === interval
+                    ? 'bg-[#292929] text-white'
+                    : 'text-mist hover:bg-ink-800 hover:text-white'
+                }`}
+                onClick={() =>
+                  update(node.id, {
+                    interval: item as Interval,
+                  })
+                }
               >
                 {item.toUpperCase()}
               </button>
@@ -432,54 +532,370 @@ function BlockSettings({ node }: { node: StrategyFlowNode }) {
           </div>
         </div>
       )}
+
+      {/* Price */}
+      {node.type === 'price' && (
+        <div className="space-y-2">
+
+          <FieldLabel
+            label="Price (USDT)"
+            hint="Target price used by a connected comparison block. Leave empty to use the market price series."
+          />
+
+          <NumericInput
+            key={`${node.id}-price`}
+            value={data.value}
+            min={0.000000000001}
+            placeholder="Enter price"
+            onChange={(value) =>
+              update(node.id, { value })
+            }
+          />
+        </div>
+      )}
+
+
+
+
+      {/* Volume type */}
+      {node.type === 'volume' && (
+        <div className="space-y-2">
+
+          <FieldLabel
+            label="Type"
+            hint="Current Volume: volume of a single candle. Average Volume: average volume over a period. Relative Volume: current volume divided by the average volume of previous candles."
+          />
+
+          <select
+            className={selectClass}
+            value={volumeType}
+            onChange={(event) => {
+              const type = event.target.value as
+                'current' | 'average' | 'relative'
+
+              update(node.id, {
+                volumeType: type,
+                period: type === 'current' ? 1 : 20,
+                operator: null,
+                value: undefined,
+              })
+            }}
+          >
+            <option value="current">
+              Current Volume
+            </option>
+
+            <option value="average">
+              Average Volume
+            </option>
+
+            <option value="relative">
+              Relative Volume
+            </option>
+          </select>
+        </div>
+      )}
+
+      {/* MACD periods */}
       {node.type === 'macd' ? (
         <div className="grid grid-cols-3 gap-2">
-          <NumberField label="Fast" value={data.fast ?? 12} onChange={(fast) => update(node.id, { fast })} />
-          <NumberField label="Slow" value={data.slow ?? 26} onChange={(slow) => update(node.id, { slow })} />
-          <NumberField label="Signal" value={data.signalPeriod ?? 9} onChange={(signalPeriod) => update(node.id, { signalPeriod })} />
+          <NumberField
+            label="Fast"
+            value={data.fast ?? 12}
+            onChange={(fast) =>
+              update(node.id, { fast })
+            }
+          />
+
+          <NumberField
+            label="Slow"
+            value={data.slow ?? 26}
+            onChange={(slow) =>
+              update(node.id, { slow })
+            }
+          />
+
+          <NumberField
+            label="Signal"
+            value={data.signalPeriod ?? 9}
+            onChange={(signalPeriod) =>
+              update(node.id, { signalPeriod })
+            }
+          />
         </div>
-      ) : indicator && (
-        <NumberField
-          label={node.type === 'priceChange' ? 'Bars' : 'Period'}
-          value={data.period ?? (node.type === 'priceChange' ? 1 : 14)}
-          onChange={(period) => update(node.id, { period })}
-        />
+      ) : indicator &&
+          !(node.type === 'volume' &&
+            volumeType === 'current') && (
+
+        <div className="space-y-2">
+
+          <FieldLabel
+            label={
+              node.type === 'priceChange'
+                ? 'Lookback Period'
+                : 'Period'
+            }
+            hint={
+              node.type === 'priceChange'
+                ? 'Number of candles to look back when calculating the percentage change in price.'
+                : node.type === 'volume'
+                  ? volumeType === 'relative'
+                    ? 'Number of previous candles used to calculate the reference average volume.'
+                    : 'Number of candles used to calculate average volume, including the evaluated candle.'
+                  : 'Number of candles used to calculate the indicator.'
+            }
+          />
+
+          <NumericInput
+            key={`${node.id}-period`}
+            value={data.period === 0 ? undefined : data.period}
+            integer
+            min={node.type === 'rsi' ? 2 : 1}
+            onChange={(period) =>
+              update(node.id, {
+                period: period ?? 0,
+              })
+            }
+          />
+        </div>
       )}
+
+
+      {/* RSI settings */}
+      {node.type === 'rsi' && (
+        <>
+          <div className="space-y-2">
+
+            <FieldLabel
+              label="Source"
+              hint="Price source used to calculate RSI."
+            />
+
+            <select
+              className={selectClass}
+              value={data.source ?? 'close'}
+              onChange={(event) =>
+                update(node.id, {
+                  source:
+                    event.target.value as PriceSource,
+                })
+              }
+            >
+              <option value="close">Close</option>
+              <option value="open">Open</option>
+              <option value="high">High</option>
+              <option value="low">Low</option>
+              <option value="hl2">HL2</option>
+              <option value="hlc3">HLC3</option>
+              <option value="ohlc4">OHLC4</option>
+            </select>
+          </div>
+
+          <div className="space-y-2">
+
+            <FieldLabel
+              label="Overbought"
+              hint="RSI level above which the overbought output becomes true."
+            />
+
+            <NumericInput
+              key={`${node.id}-overbought`}
+              value={
+                data.overbought === -1
+                  ? undefined
+                  : data.overbought ?? 70
+              }
+              min={0}
+              max={100}
+              onChange={(overbought) =>
+                update(node.id, {
+                  overbought: overbought ?? -1,
+                })
+              }
+            />
+          </div>
+
+          <div className="space-y-2">
+
+            <FieldLabel
+              label="Oversold"
+              hint="RSI level below which the oversold output becomes true."
+            />
+
+            <NumericInput
+              key={`${node.id}-oversold`}
+              value={
+                data.oversold === -1
+                  ? undefined
+                  : data.oversold ?? 30
+              }
+              min={0}
+              max={100}
+              onChange={(oversold) =>
+                update(node.id, {
+                  oversold: oversold ?? -1,
+                })
+              }
+            />
+          </div>
+
+          {(
+            (data.oversold ?? 30) < 0 ||
+            (data.overbought ?? 70) < 0 ||
+            (data.overbought ?? 70) > 100 ||
+            (data.oversold ?? 30) >=
+              (data.overbought ?? 70)
+          ) && (
+            <p className="text-xs text-sell">
+              RSI levels must satisfy:
+              {' '}
+              0 ≤ Oversold &lt; Overbought ≤ 100.
+            </p>
+          )}
+        </>
+      )}
+
+
+      {/* Price Change */}
       {node.type === 'priceChange' && (
         <PriceMoveFields
+          key={node.id}
           rise={data.operator === 'GREATER_THAN'}
-          percent={Math.abs(data.value ?? 5)}
+          percent={
+            data.value == null
+              ? undefined
+              : Math.abs(data.value)
+          }
           onChange={(rise, percent) =>
             update(node.id, {
-              operator: rise ? 'GREATER_THAN' : 'LESS_THAN',
-              value: rise ? Math.abs(percent) : -Math.abs(percent),
+              operator: rise
+                ? 'GREATER_THAN'
+                : 'LESS_THAN',
+              value:
+                percent == null
+                  ? undefined
+                  : rise
+                    ? Math.abs(percent)
+                    : -Math.abs(percent),
             })
           }
         />
       )}
+
+      {/* Indicator comparison */}
       {comparable && (
-        <label className="block text-xs text-mist">
-          Operator
+        <div className="space-y-2">
+
+          <FieldLabel
+            label={
+              node.type === 'volume'
+                ? 'Condition'
+                : 'Operator'
+            }
+            hint="Comparison rule used to generate a trading signal. Series only returns the numerical indicator value."
+          />
+
           <select
-            className="mt-1 h-9 w-full rounded-md border border-ink-700 bg-black px-2 text-sm text-white outline-none focus:border-white"
+            className={selectClass}
             value={data.operator ?? ''}
-            onChange={(event) => update(node.id, { operator: (event.target.value || null) as CompareOp | null })}
+            onChange={(event) => {
+              const operator =
+                (event.target.value || null) as
+                  CompareOp | null
+
+              update(node.id, {
+                operator,
+                value: operator
+                  ? data.value ??
+                    (
+                      node.type === 'volume' &&
+                      volumeType === 'relative'
+                        ? 2
+                        : 0
+                    )
+                  : data.value,
+              })
+            }}
           >
-            <option value="">Series only</option>
-            <option value="LESS_THAN">Less than</option>
-            <option value="GREATER_THAN">Greater than</option>
-            <option value="EQUALS">Equals</option>
+            <option value="">
+              Series only
+            </option>
+
+            <option value="LESS_THAN">
+              Less than
+            </option>
+
+            <option value="GREATER_THAN">
+              Greater than
+            </option>
+
+            <option value="EQUALS">
+              Equals
+            </option>
+
+            <option value="CROSSES_ABOVE">
+              Crosses above
+            </option>
+
+            <option value="CROSSES_BELOW">
+              Crosses below
+            </option>
           </select>
-        </label>
+        </div>
       )}
+
+      {/* Threshold */}
       {threshold && (
-        <NumberField
-          label="Value"
-          value={data.value ?? 0}
-          onChange={(value) => update(node.id, { value })}
-          step="0.1"
-        />
+        <div className="space-y-2">
+
+          <FieldLabel
+            label={
+              node.type === 'volume'
+                ? volumeType === 'relative'
+                  ? 'Multiplier (×)'
+                  : 'Volume Threshold'
+                : 'Value'
+            }
+            hint={
+              node.type === 'volume'
+                ? volumeType === 'relative'
+                  ? 'Current trading volume divided by the average volume of the previous N candles. For example, 2× means twice the average volume.'
+                  : 'Trading volume threshold in the units provided by the market data source.'
+                : 'Numerical value used for comparison.'
+            }
+          />
+
+          <NumericInput
+            key={`${node.id}-threshold`}
+            value={data.value}
+            min={
+              node.type === 'volume'
+                ? 0
+                : undefined
+            }
+            onChange={(value) =>
+              update(node.id, { value })
+            }
+          />
+        </div>
       )}
+
+      {/* Target price inherited from Price */}
+      {isComparison && priceTarget != null && (
+        <div className="space-y-2">
+
+          <FieldLabel
+            label="Target Price"
+            hint="This threshold is inherited from the connected Price block. Select that block to change the value."
+          />
+
+          <div className="rounded-md border border-ink-700 bg-ink-950 px-3 py-3 text-sm text-white">
+            {priceTarget} USDT
+          </div>
+        </div>
+      )}
+
+      {/* PnL — existing logic */}
       {node.type === 'pnl' && (
         <ScopePercent
           scope={data.pnlScope ?? 'position'}
@@ -492,24 +908,41 @@ function BlockSettings({ node }: { node: StrategyFlowNode }) {
       {(node.type === 'takeProfit' || node.type === 'stopLoss') && (
         <CloseScope scope={exitScope} onScope={(pnlScope) => update(node.id, { pnlScope })} />
       )}
-      {(node.type === 'buy' || node.type === 'sell') && (
+
+      {/* BUY / SELL — existing logic */}
+      {(node.type === 'buy' ||
+        node.type === 'sell') && (
         <>
           <OrderSizeFields
             mode={data.sizeMode ?? 'percent'}
             size={data.size ?? 100}
-            onChange={(patch) => update(node.id, patch)}
+            onChange={(patch) =>
+              update(node.id, patch)
+            }
           />
+
           <RepeatFields
-            repeat={node.type === 'sell' ? data.repeat !== false : data.repeat === true}
+            repeat={
+              node.type === 'sell'
+                ? data.repeat !== false
+                : data.repeat === true
+            }
             limit={data.repeatLimit}
-            onRepeat={(repeat) => update(node.id, { repeat })}
-            onLimit={(repeatLimit) => update(node.id, { repeatLimit })}
+            onRepeat={(repeat) =>
+              update(node.id, { repeat })
+            }
+            onLimit={(repeatLimit) =>
+              update(node.id, { repeatLimit })
+            }
           />
         </>
       )}
+
     </div>
   )
 }
+
+
 
 function PriceMoveFields({
   rise,
@@ -517,20 +950,76 @@ function PriceMoveFields({
   onChange,
 }: {
   rise: boolean
-  percent: number
-  onChange: (rise: boolean, percent: number) => void
+  percent: number | undefined
+  onChange: (
+    rise: boolean,
+    percent: number | undefined
+  ) => void
 }) {
   return (
-    <div className="text-xs text-mist">
-      Move
-      <div className="mt-1 flex gap-3">
-        <button className={rise ? 'text-white' : 'text-mist hover:text-white'} onClick={() => onChange(true, percent || 5)}>Rise</button>
-        <button className={!rise ? 'text-white' : 'text-mist hover:text-white'} onClick={() => onChange(false, percent || 5)}>Fall</button>
+    <div className="space-y-5">
+
+      <div className="space-y-2">
+
+        <FieldLabel label="Direction" />
+
+        <div className="flex gap-3">
+
+          <button
+            type="button"
+            aria-pressed={rise}
+            className={`flex-1 rounded-md border px-3 py-3 text-sm transition-colors ${
+              rise
+                ? 'border-[#777783] bg-[#303039] text-white'
+                : 'border-[#303039] bg-[#19191e] text-mist hover:text-white'
+            }`}
+            onClick={() =>
+              onChange(true, percent)
+            }
+          >
+            Increase
+          </button>
+
+          <button
+            type="button"
+            aria-pressed={!rise}
+            className={`flex-1 rounded-md border px-3 py-3 text-sm transition-colors ${
+              !rise
+                ? 'border-[#777783] bg-[#303039] text-white'
+                : 'border-[#303039] bg-[#19191e] text-mist hover:text-white'
+            }`}
+            onClick={() =>
+              onChange(false, percent)
+            }
+          >
+            Decrease
+          </button>
+
+        </div>
       </div>
-      <NumberField label="Percent" value={percent} step="0.1" onChange={(next) => onChange(rise, Math.abs(next))} />
+
+      <div className="space-y-2">
+
+        <FieldLabel
+          label="Change (%)"
+          hint="Percentage threshold for the selected direction. The signal is triggered when the price changes by more than this percentage."
+        />
+
+        <NumericInput
+          value={percent}
+          min={0.000001}
+          max={!rise ? 100 : undefined}
+          placeholder="Enter percentage"
+          onChange={(next) =>
+            onChange(rise, next)
+          }
+        />
+
+      </div>
     </div>
   )
 }
+
 
 function OrderSizeFields({
   mode,
@@ -741,13 +1230,18 @@ function OrderTicket({
   }, [selectedId])
 
   return (
-    <aside className="flex w-full shrink-0 flex-col border-t border-ink-700 lg:w-[320px] lg:border-l lg:border-t-0">
+    <aside className="flex w-full shrink-0 flex-col border-t border-ink-700 lg:w-[340px] lg:border-l lg:border-t-0">
       <div className="flex h-10 shrink-0 items-center gap-4 border-b border-ink-700 px-4 text-sm">
         <button className={tab === 'block' ? 'border-b-2 border-white pb-2 pt-2 text-white' : 'text-mist'} onClick={() => setTab('block')}>Block</button>
         <button className={tab === 'backtest' ? 'border-b-2 border-white pb-2 pt-2 text-white' : 'text-mist'} onClick={() => setTab('backtest')}>Backtest</button>
       </div>
       <div className="min-h-0 flex-1 space-y-3 overflow-auto px-4 py-3">
-        {tab === 'block' && node && <BlockSettings node={node} />}
+        {tab === 'block' && node && (
+          <BlockSettings
+            key={node.id}
+            node={node}
+          />
+        )}
         {tab === 'backtest' && (
           <>
             <div className="grid grid-cols-2 gap-3">
@@ -811,11 +1305,29 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   )
 }
 
-function validConnection(connection: Connection | Edge, nodes: StrategyFlowNode[], edges: Edge[]) {
-  const source = nodes.find((node) => node.id === connection.source)
-  const target = nodes.find((node) => node.id === connection.target)
+function validConnection(
+  connection: Connection | Edge,
+  nodes: StrategyFlowNode[],
+  edges: Edge[],
+) {
+  const source = nodes.find(
+    (node) => node.id === connection.source
+  )
+
+  const target = nodes.find(
+    (node) => node.id === connection.target
+  )
+
   if (!source || !target) return false
-  return connectionError(toFlowNode(source), toFlowNode(target), connection.targetHandle ?? null, toFlowEdges(edges)) === null
+
+  return connectionError(
+    toFlowNode(source),
+    toFlowNode(target),
+    connection.targetHandle ?? null,
+    toFlowEdges(edges),
+    toFlowNodes(nodes),
+    connection.sourceHandle,
+  ) === null
 }
 
 function toFlowNode(node: StrategyFlowNode): FlowNode {

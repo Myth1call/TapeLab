@@ -1,4 +1,4 @@
-import { INTERVALS, type Candle, type CandleBook, type Interval, type SeriesRef } from './types'
+import { INTERVALS, type Candle, type CandleBook, type Interval, type SeriesRef, type PriceSource } from './types'
 
 export const INTERVAL_MS: Record<Interval, number> = {
   '15m': 15 * 60 * 1000,
@@ -41,6 +41,30 @@ export function sma(values: number[], period: number): (number | null)[] {
     if (i >= period) sum -= values[i - period]
     if (i >= period - 1) out[i] = sum / period
   }
+  return out
+}
+
+export function relativeVolume(
+  volumes: number[],
+  period: number,
+): (number | null)[] {
+  const out: (number | null)[] =
+    Array(volumes.length).fill(null)
+
+  if (!Number.isInteger(period) || period < 1) {
+    return out
+  }
+
+  const average = sma(volumes, period)
+
+  for (let i = period; i < volumes.length; i++) {
+    const avg = average[i - 1]
+
+    if (avg == null || avg <= 0) continue
+
+    out[i] = volumes[i] / avg
+  }
+
   return out
 }
 
@@ -132,6 +156,44 @@ export function seriesKey(series: SeriesRef): string {
   return JSON.stringify(series)
 }
 
+export function getPriceSource(
+  candle: Candle,
+  source: PriceSource = 'close',
+): number {
+  switch (source) {
+    case 'open':
+      return candle.open
+
+    case 'high':
+      return candle.high
+
+    case 'low':
+      return candle.low
+
+    case 'hl2':
+      return (candle.high + candle.low) / 2
+
+    case 'hlc3':
+      return (
+        candle.high +
+        candle.low +
+        candle.close
+      ) / 3
+
+    case 'ohlc4':
+      return (
+        candle.open +
+        candle.high +
+        candle.low +
+        candle.close
+      ) / 4
+
+    case 'close':
+    default:
+      return candle.close
+  }
+}
+
 export function computeSeries(series: SeriesRef, candles: Candle[]): (number | null)[] {
   const closes = candles.map((candle) => candle.close)
   switch (series.indicator) {
@@ -139,11 +201,37 @@ export function computeSeries(series: SeriesRef, candles: Candle[]): (number | n
       return closes
     case 'VOLUME': {
       const volumes = candles.map((candle) => candle.volume)
-      const period = series.period ?? 1
-      return period <= 1 ? volumes : sma(volumes, period)
+
+      const volumeType = series.volumeType ??
+        ((series.period ?? 1) <= 1 ? 'current' : 'average')
+
+      const period = series.period ??
+        (volumeType === 'current' ? 1 : 20)
+
+      if (volumeType === 'current') {
+        return volumes
+      }
+
+      if (volumeType === 'average') {
+        return sma(volumes, period)
+      }
+
+      if (volumeType === 'relative') {
+        return relativeVolume(volumes, period)
+      }
+
+      return Array(candles.length).fill(null)
     }
-    case 'RSI':
-      return rsi(closes, series.period ?? 14)
+    case 'RSI': {
+      const values = candles.map((candle) =>
+        getPriceSource(
+          candle,
+          series.source ?? 'close',
+        )
+      )
+
+      return rsi(values, series.period ?? 14)
+    }
     case 'SMA':
       return sma(closes, series.period ?? 20)
     case 'EMA':
