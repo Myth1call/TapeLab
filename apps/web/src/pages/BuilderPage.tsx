@@ -5,7 +5,9 @@ import {
   blockTitle,
   compileGraph,
   connectionError,
+  defaultMarket,
   defaultParams,
+  type Venue,
   type BlockType,
   type CompareOp,
   type Interval,
@@ -38,13 +40,17 @@ import { waitForTransactionReceipt } from 'wagmi/actions'
 import { Shell } from '@/components/Shell'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { MarketPicker } from '@/features/markets/MarketPicker'
 import { StrategyNode } from '@/features/strategy-builder/nodes'
 import { api } from '@/lib/api'
 import { wagmiConfig } from '@/lib/wagmi'
 import { useBuilderStore, type StrategyFlowNode } from '@/stores/builder'
 
 const nodeTypes = Object.fromEntries(BLOCK_TYPES.map((type) => [type, StrategyNode])) as NodeTypes
-const PAIRS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'DOGEUSDT', 'OKBUSDT', 'AVAXUSDT', 'LINKUSDT']
+const VENUE_LABELS: { id: Venue; label: string }[] = [
+  { id: 'binance', label: 'Binance' },
+  { id: 'uniswap', label: 'Uniswap' },
+]
 
 export function BuilderPage() {
   return (
@@ -217,15 +223,19 @@ function BuilderWorkspace() {
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex h-11 shrink-0 items-center gap-3 border-b border-ink-700 px-3">
         <select
-          className="h-7 rounded-md border border-ink-700 bg-black px-2 text-sm font-semibold text-white outline-none focus:border-white"
-          value={store.settings.symbol}
-          onChange={(event) => store.setSettings({ symbol: event.target.value })}
+          aria-label="Venue"
+          className="h-7 rounded-md border border-ink-700 bg-black px-2 text-sm text-white outline-none focus:border-white"
+          value={store.settings.venue ?? 'binance'}
+          onChange={(event) => {
+            const venue = event.target.value as Venue
+            store.setSettings({ venue, symbol: defaultMarket(venue).id, symbolLabel: null })
+          }}
         >
-          {!PAIRS.includes(store.settings.symbol) && <option value={store.settings.symbol}>{store.settings.symbol}</option>}
-          {PAIRS.map((pair) => (
-            <option key={pair} value={pair}>{pair}</option>
+          {VENUE_LABELS.map((venue) => (
+            <option key={venue.id} value={venue.id}>{venue.label}</option>
           ))}
         </select>
+        <MarketPicker />
         <span className="text-mist">/</span>
         <Input
           aria-label="Strategy name"
@@ -248,9 +258,12 @@ function BuilderWorkspace() {
           )}
         </select>
         <button className="text-xs text-mist hover:text-white" onClick={() => store.loadExample()}>Example</button>
-        <div className="ml-auto text-xs">
+        <div className="ml-auto flex items-center gap-2 text-xs">
           {compiled.ok ? (
-            <span className="text-buy">{compiled.circuit.gateCount} NAND</span>
+            <>
+              <span className="text-mist">Logic gates burned on tape-out</span>
+              <span className="text-buy">{compiled.circuit.gateCount} NAND</span>
+            </>
           ) : (
             <span className="text-sell">Incomplete</span>
           )}
@@ -382,7 +395,17 @@ function Canvas({ onSelect }: { onSelect: (id: string | null) => void }) {
 function BlockSettings({ node }: { node: StrategyFlowNode }) {
   const update = useBuilderStore((state) => state.updateNodeData)
   const fallback = useBuilderStore((state) => state.settings.interval)
+  const edges = useBuilderStore((state) => state.edges)
+  const nodes = useBuilderStore((state) => state.nodes)
   const data = node.data
+  const sourceId = edges.find((edge) => edge.target === node.id)?.source
+  const source = nodes.find((item) => item.id === sourceId)
+  const exitScope: 'position' | 'lot' =
+    data.pnlScope === 'lot' || data.pnlScope === 'position'
+      ? data.pnlScope
+      : source?.type === 'pnl' && source.data.pnlScope === 'lot'
+        ? 'lot'
+        : 'position'
   const series = ['rsi', 'sma', 'ema', 'priceChange', 'volume', 'macd', 'price'].includes(node.type)
   const indicator = ['rsi', 'sma', 'ema', 'priceChange', 'volume', 'macd'].includes(node.type)
   const comparable = ['rsi', 'sma', 'ema', 'volume', 'macd'].includes(node.type)
@@ -467,7 +490,7 @@ function BlockSettings({ node }: { node: StrategyFlowNode }) {
         />
       )}
       {(node.type === 'takeProfit' || node.type === 'stopLoss') && (
-        <p className="text-xs leading-5 text-mist">Connect a PnL block. Lot or position, and the percent, come from that block. A short is closed by a Buy.</p>
+        <CloseScope scope={exitScope} onScope={(pnlScope) => update(node.id, { pnlScope })} />
       )}
       {(node.type === 'buy' || node.type === 'sell') && (
         <>
@@ -586,6 +609,20 @@ function RepeatFields({
   )
 }
 
+function CloseScope({ scope, onScope }: { scope: 'position' | 'lot'; onScope: (scope: 'position' | 'lot') => void }) {
+  return (
+    <div className="text-xs leading-5 text-mist">
+      Close
+      <div className="mt-1 flex gap-3">
+        <button className={scope === 'lot' ? 'text-white' : 'text-mist hover:text-white'} onClick={() => onScope('lot')}>One trade</button>
+        <button className={scope === 'position' ? 'text-white' : 'text-mist hover:text-white'} onClick={() => onScope('position')}>Position</button>
+      </div>
+      <p className="mt-2">One trade closes the oldest open trade and leaves the rest. Position closes every open trade on that side together.</p>
+      <p className="mt-2">Connect an indicator with a threshold, a comparison, or PnL. A short is closed by a Buy.</p>
+    </div>
+  )
+}
+
 function ScopePercent({
   scope,
   percent,
@@ -659,7 +696,7 @@ function OrderTicket({
   const circuitId = useBuilderStore((state) => state.circuitId)
   const reset = useBuilderStore((state) => state.reset)
   const removeSelected = useBuilderStore((state) => state.removeSelected)
-  const [tab, setTab] = useState<'block' | 'backtest' | 'circuit'>('backtest')
+  const [tab, setTab] = useState<'block' | 'backtest'>('backtest')
   const selectedId = node?.id ?? null
   const previousId = useRef(selectedId)
   useEffect(() => {
@@ -672,7 +709,6 @@ function OrderTicket({
       <div className="flex h-10 shrink-0 items-center gap-4 border-b border-ink-700 px-4 text-sm">
         <button className={tab === 'block' ? 'border-b-2 border-white pb-2 pt-2 text-white' : 'text-mist'} onClick={() => setTab('block')}>Block</button>
         <button className={tab === 'backtest' ? 'border-b-2 border-white pb-2 pt-2 text-white' : 'text-mist'} onClick={() => setTab('backtest')}>Backtest</button>
-        <button className={tab === 'circuit' ? 'border-b-2 border-white pb-2 pt-2 text-white' : 'text-mist'} onClick={() => setTab('circuit')}>Circuit</button>
       </div>
       <div className="min-h-0 flex-1 space-y-3 overflow-auto px-4 py-3">
         {tab === 'block' && node && <BlockSettings node={node} />}
@@ -688,38 +724,35 @@ function OrderTicket({
             </div>
             <Field label="Fee %">
               <Input type="number" step="0.01" value={round(settings.feeRate * 100)} onChange={(event) => setSettings({ feeRate: Number(event.target.value) / 100 })} />
+              {settings.venue === 'uniswap' && <p className="mt-1">Charged on the buy and the sell. Match it to the pool swap fee, usually 0.05% or 0.3%.</p>}
             </Field>
             <Button variant="buy" className="h-10 w-full text-base" disabled={busy} onClick={onDemo}>
               {demoPending ? 'Running…' : 'Backtest Demo'}
             </Button>
-            <Button variant="outline" className="h-10 w-full rounded-md text-base" disabled={busy} onClick={onTapeout}>
-              {tapePending ? 'Calling X Layer…' : 'Backtest TapeOut'}
-            </Button>
+            <div className="space-y-3 border-t border-ink-700 pt-3">
+              <Field label="Processor">
+                <Input className="font-mono text-xs" value={processorAddress} placeholder="0x…" onChange={(event) => setProcessorAddress(event.target.value.trim())} />
+              </Field>
+              {processorNote && <p className={`text-xs ${processorError ? 'text-sell' : 'text-mist'}`}>{processorNote}</p>}
+              <Field label="Circuit id">
+                <Input className="font-mono text-xs" value={circuitId ?? ''} onChange={(event) => useBuilderStore.setState({ circuitId: event.target.value || null })} />
+              </Field>
+              {compiled.ok ? (
+                <p className="text-xs text-mist">{compiled.circuit.gateCount} NAND gates burned on tape-out · {compiled.circuit.nIn} in · {compiled.circuit.nOut} out</p>
+              ) : (
+                <ul className="space-y-1 text-xs text-sell">
+                  {compiled.errors.slice(0, 3).map((item) => <li key={item}>{item}</li>)}
+                </ul>
+              )}
+              <div className="flex gap-3 text-xs">
+                <button className="text-white hover:text-mist" disabled={busy || !compiled.ok} onClick={onPublish}>{publishPending ? 'Publishing…' : 'Tape out'}</button>
+                <button className="text-mist hover:text-white" disabled={verifyPending} onClick={onVerify}>{verifyPending ? 'Checking…' : 'Verify'}</button>
+              </div>
+              <Button variant="outline" className="h-10 w-full rounded-md text-base" disabled={busy} onClick={onTapeout}>
+                {tapePending ? 'Calling X Layer…' : 'Backtest TapeOut'}
+              </Button>
+            </div>
           </>
-        )}
-        {tab === 'circuit' && (
-        <div className="text-xs">
-          {compiled.ok ? (
-            <p className="text-mist">{compiled.circuit.gateCount} NAND · {compiled.circuit.nIn} in · {compiled.circuit.nOut} out</p>
-          ) : (
-            <ul className="space-y-1 text-sell">
-              {compiled.errors.slice(0, 3).map((item) => <li key={item}>{item}</li>)}
-            </ul>
-          )}
-          <label className="mt-3 block text-mist">
-            Processor
-            <Input className="mt-1 font-mono text-xs" value={processorAddress} placeholder="0x…" onChange={(event) => setProcessorAddress(event.target.value.trim())} />
-          </label>
-          {processorNote && <p className={`mt-1 ${processorError ? 'text-sell' : 'text-mist'}`}>{processorNote}</p>}
-          <label className="mt-3 block text-mist">
-            Circuit id
-            <Input className="mt-1 font-mono text-xs" value={circuitId ?? ''} onChange={(event) => useBuilderStore.setState({ circuitId: event.target.value || null })} />
-          </label>
-          <div className="mt-2 flex gap-3">
-            <button className="text-white hover:text-mist" disabled={busy || !compiled.ok} onClick={onPublish}>{publishPending ? 'Publishing…' : 'Tape out'}</button>
-            <button className="text-mist hover:text-white" disabled={verifyPending} onClick={onVerify}>{verifyPending ? 'Checking…' : 'Verify'}</button>
-          </div>
-        </div>
         )}
       </div>
       <div className="shrink-0 border-t border-ink-700 p-4">

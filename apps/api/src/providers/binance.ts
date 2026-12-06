@@ -1,5 +1,7 @@
 import type { Candle, Interval } from '@tapelab/strategy-core'
 import type { DataProvider, KlineRequest } from './types'
+import { MarketDataError } from './types'
+import { UniswapDataProvider } from './uniswap'
 
 const INTERVAL_MS: Record<Interval, number> = {
   '15m': 15 * 60 * 1000,
@@ -8,12 +10,9 @@ const INTERVAL_MS: Record<Interval, number> = {
   '1d': 24 * 60 * 60 * 1000,
 }
 
-export class BinanceError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-  ) {
-    super(message)
+export class BinanceError extends MarketDataError {
+  constructor(message: string, status = 502) {
+    super(message, status)
     this.name = 'BinanceError'
   }
 }
@@ -90,7 +89,10 @@ function isRecord(value: unknown): value is { msg?: unknown } {
   return typeof value === 'object' && value !== null
 }
 
-const providers = new Map<string, DataProvider>([['binance', new BinanceDataProvider()]])
+const providers = new Map<string, DataProvider>([
+  ['binance', new BinanceDataProvider()],
+  ['uniswap', new UniswapDataProvider()],
+])
 
 export function getDataProvider(id = 'binance'): DataProvider {
   const provider = providers.get(id)

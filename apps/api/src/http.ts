@@ -1,8 +1,10 @@
 import { z } from 'zod'
-import { BLOCK_TYPES, INTERVALS } from '@tapelab/strategy-core'
+import { BLOCK_TYPES, INTERVALS, VENUES } from '@tapelab/strategy-core'
 
 export const settingsSchema = z.object({
-  symbol: z.string().trim().min(5).max(20).transform((value) => value.toUpperCase()),
+  venue: z.enum(VENUES).default('binance'),
+  symbol: z.string().trim().min(2).max(80),
+  symbolLabel: z.string().trim().max(80).nullable().optional(),
   interval: z.enum(INTERVALS),
   initialCapital: z.number().positive().max(1_000_000_000),
   feeRate: z.number().min(0).max(0.05),

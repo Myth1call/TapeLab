@@ -74,6 +74,12 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  searchPools: (query: string) => request<PoolSearchHit[]>(`/api/pools/search?q=${encodeURIComponent(query)}`),
+}
+
+export interface PoolSearchHit {
+  symbol: string
+  label: string
 }
 
 export interface TapeoutStatus {

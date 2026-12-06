@@ -35,7 +35,23 @@ export function collectLeaves(ir: StrategyIR): Leaf[] {
   }
   walk(ir.entry?.expr)
   walk(ir.exit?.expr)
+  for (const rule of ir.protections ?? []) walk(rule.signal)
   return leaves
+}
+
+export function protectionSignal(ir: StrategyIR): Expr | null {
+  const signals = (ir.protections ?? []).flatMap((rule) => (rule.signal ? [rule.signal] : []))
+  if (signals.length === 0) return null
+  return signals.length === 1 ? signals[0] : { type: 'OR', inputs: signals }
+}
+
+export function decisionExprs(ir: StrategyIR): { buy: Expr | null; sell: Expr | null } {
+  const signal = protectionSignal(ir)
+  const buy = ir.entry?.expr ?? null
+  const sell = ir.exit?.expr ?? null
+  if (!signal) return { buy, sell }
+  if (ir.exit?.sizeMode === 'quote') return { buy: buy ? { type: 'OR', inputs: [buy, signal] } : signal, sell }
+  return { buy, sell: sell ? { type: 'OR', inputs: [sell, signal] } : signal }
 }
 
 export function compare(op: CompareOp, a: number | null, b: number | null, prevA: number | null, prevB: number | null): boolean | null {
@@ -96,8 +112,9 @@ export function booleanDecision(ir: StrategyIR, bits: boolean[]): Decision {
   const leaves = collectLeaves(ir)
   const values = new Map<string, boolean>()
   leaves.forEach((leaf, index) => values.set(leafKey(leaf), bits[index] ?? false))
-  const buy = ir.entry ? evalExpr(ir.entry.expr, values) : false
-  const sell = ir.exit ? evalExpr(ir.exit.expr, values) : false
+  const decision = decisionExprs(ir)
+  const buy = decision.buy ? evalExpr(decision.buy, values) : false
+  const sell = decision.sell ? evalExpr(decision.sell, values) : false
   if (buy && !sell) return 'BUY'
   if (sell && !buy) return 'SELL'
   return 'HOLD'
@@ -137,7 +154,13 @@ export function seriesCacheForIr(
 }
 
 export function seriesIntervals(ir: StrategyIR): Interval[] {
-  return knownIntervals([...seriesRefsIn(ir.entry?.expr), ...seriesRefsIn(ir.exit?.expr)])
+  const refs: SeriesRef[] = []
+  for (const leaf of collectLeaves(ir)) {
+    if (leaf.type !== 'condition') continue
+    refs.push(leaf.left)
+    if (leaf.right.type === 'series') refs.push(leaf.right.series)
+  }
+  return knownIntervals(refs)
 }
 
 function describeSeries(series: SeriesRef): string {
@@ -203,6 +226,12 @@ export function describeStrategy(ir: StrategyIR): string[] {
   if (ir.exit) lines.push(`SELL when ${describeExpr(ir.exit.expr)}`)
   for (const rule of ir.protections ?? []) {
     const name = rule.kind === 'stopLoss' ? 'Stop loss' : 'Take profit'
+    if (rule.signal) {
+      const target = rule.scope === 'lot' ? 'one open trade' : 'the whole position'
+      lines.push(`${name} closes ${target} when ${describeExpr(rule.signal)}`)
+      continue
+    }
+    if (rule.scope == null || rule.percent == null) continue
     const sign = rule.kind === 'stopLoss' ? '-' : '+'
     const scope = rule.scope === 'lot' ? `each open lot that reaches ${sign}${rule.percent}%` : `the whole position at ${sign}${rule.percent}%`
     lines.push(`${name} closes ${scope}`)

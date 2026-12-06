@@ -50,7 +50,7 @@ export function defaultParams(type: BlockType): BlockParams {
       return { pnlScope: 'position', value: 5 }
     case 'takeProfit':
     case 'stopLoss':
-      return {}
+      return { pnlScope: 'position' }
     case 'buy':
       return { sizeMode: 'percent', size: 100, repeat: false }
     case 'sell':
@@ -110,6 +110,7 @@ export function blockSubtitle(type: BlockType, data: BlockParams): string {
     return interval ? `${body} · ${interval}` : body
   }
   if (type === 'pnl') return `${data.pnlScope === 'lot' ? 'lot' : 'position'} +${Math.abs(data.value ?? 5)}%`
+  if (type === 'takeProfit' || type === 'stopLoss') return data.pnlScope === 'lot' ? 'one trade' : data.pnlScope === 'position' ? 'position' : ''
   if ((type === 'buy' || type === 'sell') && data.size != null) {
     const sizeLabel = data.sizeMode === 'quote' ? (type === 'sell' ? `${data.size} USDT short` : `${data.size} USDT`) : `${data.size}%`
     const repeatLabel = data.repeat ? 'each' : ''
@@ -145,8 +146,8 @@ export function connectionError(
   existing: FlowEdge[],
 ): string | null {
   if (source.id === target.id) return 'A block cannot connect to itself'
-  if ((target.type === 'takeProfit' || target.type === 'stopLoss') && source.type !== 'pnl') {
-    return `${blockTitle(target.type)} connects to a PnL block`
+  if ((target.type === 'takeProfit' || target.type === 'stopLoss') && outputKind(source) === 'series') {
+    return `Set a threshold on ${blockTitle(source.type)}, or connect it through a comparison`
   }
   const produced = outputKind(source)
   if (produced === 'none') return `${blockTitle(source.type)} has no output`
@@ -265,7 +266,7 @@ export function compileGraph(nodes: FlowNode[], edges: FlowEdge[], name: string,
   const exitExpr = sells[0] ? exprFromAction(sells[0], byId, edges, errors, buildExpr) : null
   const entrySize = buys[0] ? sizingFrom(buys[0], errors) : {}
   const exitSize = sells[0] ? sizingFrom(sells[0], errors) : {}
-  const protections = protectionsFrom(nodes, edges, byId, errors)
+  const protections = protectionsFrom(nodes, edges, byId, errors, buildExpr)
   if (errors.length > 0 || (!entryExpr && !exitExpr)) {
     if (!entryExpr && !exitExpr && errors.length === 0) errors.push('BUY and SELL need a connected condition.')
     return { ok: false, errors: unique(errors), warnings }
@@ -287,25 +288,40 @@ export function compileGraph(nodes: FlowNode[], edges: FlowEdge[], name: string,
   }
 }
 
-function protectionsFrom(nodes: FlowNode[], edges: FlowEdge[], byId: Map<string, FlowNode>, errors: string[]): ProtectionRule[] {
+function protectionsFrom(
+  nodes: FlowNode[],
+  edges: FlowEdge[],
+  byId: Map<string, FlowNode>,
+  errors: string[],
+  buildExpr: (node: FlowNode) => Expr | null,
+): ProtectionRule[] {
   const rules: ProtectionRule[] = []
   for (const node of nodes) {
     if (node.type !== 'takeProfit' && node.type !== 'stopLoss') continue
     const links = incoming(edges, node.id, 'in')
     const source = links.length === 1 ? byId.get(links[0].source) : undefined
-    if (!source || source.type !== 'pnl') {
-      errors.push(`${blockTitle(node.type)} needs a PnL block.`)
+    if (!source) {
+      errors.push(`${blockTitle(node.type)} needs a connected signal.`)
       continue
     }
-    const percent = Math.abs(Number(source.data.value ?? 5))
-    if (!(percent > 0)) errors.push('PnL percent must be greater than 0.')
-    rules.push({
-      kind: node.type,
-      scope: source.data.pnlScope === 'lot' ? 'lot' : 'position',
-      percent,
-    })
+    const scope = closeScope(node, source)
+    if (source.type === 'pnl') {
+      const percent = Math.abs(Number(source.data.value ?? 5))
+      if (!(percent > 0)) errors.push('PnL percent must be greater than 0.')
+      rules.push({ kind: node.type, scope, percent })
+      continue
+    }
+    const signal = buildExpr(source)
+    if (!signal) continue
+    rules.push({ kind: node.type, scope, signal })
   }
   return rules
+}
+
+function closeScope(node: FlowNode, source: FlowNode): 'position' | 'lot' {
+  if (node.data.pnlScope === 'lot' || node.data.pnlScope === 'position') return node.data.pnlScope
+  if (source.type === 'pnl' && source.data.pnlScope === 'lot') return 'lot'
+  return 'position'
 }
 
 function exprFromAction(
@@ -482,8 +498,8 @@ export const BLOCK_CATALOG: { category: string; blocks: { type: BlockType; hint:
   {
     category: 'Exits',
     blocks: [
-      { type: 'takeProfit', hint: 'Close from the connected PnL' },
-      { type: 'stopLoss', hint: 'Close from the connected PnL' },
+      { type: 'takeProfit', hint: 'Close when the connected signal is true' },
+      { type: 'stopLoss', hint: 'Close when the connected signal is true' },
     ],
   },
   {

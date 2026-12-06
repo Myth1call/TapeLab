@@ -129,6 +129,123 @@ describe('compiler', () => {
     expect(compiled.summary.join('\n')).toContain('Take profit closes each open lot that reaches +5%')
     expect(compiled.summary.join('\n')).toContain('Stop loss closes the whole position at -3%')
   })
+
+  it('connects a price rise to take profit and publishes that exit', () => {
+    const compiled = compileGraph(
+      [
+        { id: 'fall', type: 'priceChange', position: { x: 0, y: 0 }, data: { period: 1, operator: 'LESS_THAN', value: -5, interval: '1h' } },
+        { id: 'sell', type: 'sell', position: { x: 240, y: 0 }, data: { sizeMode: 'quote', size: 100, repeat: true } },
+        { id: 'rise', type: 'priceChange', position: { x: 0, y: 120 }, data: { period: 1, operator: 'GREATER_THAN', value: 5, interval: '1h' } },
+        { id: 'tp', type: 'takeProfit', position: { x: 240, y: 120 }, data: {} },
+      ],
+      [
+        { id: 'e1', source: 'fall', target: 'sell', targetHandle: 'in' },
+        { id: 'e2', source: 'rise', target: 'tp', targetHandle: 'in' },
+      ],
+      'rise exit',
+    )
+    expect(compiled.ok).toBe(true)
+    if (!compiled.ok) return
+    expect(compiled.circuit.nOut).toBe(2)
+    expect(compiled.circuit.nIn).toBe(2)
+    expect(compiled.ir.protections?.[0].signal?.type).toBe('condition')
+    expect(compiled.summary.join('\n')).toContain('Take profit closes the whole position when Price change(1) 1h rises 5%')
+    assertCircuitMatchesBoolean(compiled.ir, compiled.circuit)
+    const result = runBacktest({
+      candles: [candle(0, 100), candle(1, 90), candle(2, 90), candle(3, 99), candle(4, 99), candle(5, 120)],
+      ir: compiled.ir,
+      initialCapital: 1000,
+      feeRate: 0,
+      positionSize: 1,
+      exitSize: { mode: 'quote', value: 100 },
+      exitRepeat: true,
+    })
+    expect(result.fills.map((fill) => fill.side)).toEqual(['SELL', 'BUY'])
+    expect(result.trades.map((trade) => trade.side)).toEqual(['short'])
+    expect(result.metrics.openPosition).toBeNull()
+  })
+
+  it('closes one short when take profit is set to one trade and leaves the newer short open', () => {
+    const compiled = compileGraph(
+      [
+        { id: 'fall', type: 'priceChange', position: { x: 0, y: 0 }, data: { period: 1, operator: 'LESS_THAN', value: -5, interval: '1h' } },
+        { id: 'sell', type: 'sell', position: { x: 240, y: 0 }, data: { sizeMode: 'quote', size: 100, repeat: true } },
+        { id: 'rise', type: 'priceChange', position: { x: 0, y: 120 }, data: { period: 1, operator: 'GREATER_THAN', value: 5, interval: '1h' } },
+        { id: 'tp', type: 'takeProfit', position: { x: 240, y: 120 }, data: { pnlScope: 'lot' } },
+      ],
+      [
+        { id: 'e1', source: 'fall', target: 'sell', targetHandle: 'in' },
+        { id: 'e2', source: 'rise', target: 'tp', targetHandle: 'in' },
+      ],
+      'one trade',
+    )
+    expect(compiled.ok).toBe(true)
+    if (!compiled.ok) return
+    expect(compiled.summary.join('\n')).toContain('Take profit closes one open trade when')
+    const result = runBacktest({
+      candles: [candle(0, 100), candle(1, 80), candle(2, 80), candle(3, 64), candle(4, 64), candle(5, 80), candle(6, 80)],
+      ir: compiled.ir,
+      initialCapital: 1000,
+      feeRate: 0,
+      positionSize: 1,
+      exitSize: { mode: 'quote', value: 100 },
+      exitRepeat: true,
+    })
+    expect(result.trades).toHaveLength(1)
+    expect(result.trades[0].entryPrice).toBe(80)
+    expect(result.trades[0].side).toBe('short')
+    expect(result.metrics.openPositions).toHaveLength(1)
+    expect(result.metrics.openPositions[0].entryPrice).toBe(64)
+  })
+
+  it('closes a long when an indicator is connected to take profit', () => {
+    const compiled = compileGraph(
+      [
+        { id: 'fall', type: 'priceChange', position: { x: 0, y: 0 }, data: { period: 1, operator: 'LESS_THAN', value: -5, interval: '1h' } },
+        { id: 'buy', type: 'buy', position: { x: 240, y: 0 }, data: { sizeMode: 'percent', size: 100, repeat: false } },
+        { id: 'rise', type: 'priceChange', position: { x: 0, y: 120 }, data: { period: 1, operator: 'GREATER_THAN', value: 5, interval: '1h' } },
+        { id: 'tp', type: 'takeProfit', position: { x: 240, y: 120 }, data: {} },
+      ],
+      [
+        { id: 'e1', source: 'fall', target: 'buy', targetHandle: 'in' },
+        { id: 'e2', source: 'rise', target: 'tp', targetHandle: 'in' },
+      ],
+      'long exit',
+    )
+    expect(compiled.ok).toBe(true)
+    if (!compiled.ok) return
+    assertCircuitMatchesBoolean(compiled.ir, compiled.circuit)
+    const result = runBacktest({
+      candles: [candle(0, 100), candle(1, 90), candle(2, 90), candle(3, 99), candle(4, 99)],
+      ir: compiled.ir,
+      initialCapital: 1000,
+      feeRate: 0,
+      positionSize: 1,
+      entrySize: { mode: 'percent', value: 100 },
+    })
+    expect(result.fills.map((fill) => fill.side)).toEqual(['BUY', 'SELL'])
+    expect(result.trades.map((trade) => trade.side)).toEqual(['long'])
+    expect(result.metrics.openPosition).toBeNull()
+  })
+
+  it('asks for a threshold when a bare indicator connects to stop loss', () => {
+    const compiled = compileGraph(
+      [
+        { id: 'fall', type: 'priceChange', position: { x: 0, y: 0 }, data: { period: 1, operator: 'LESS_THAN', value: -5, interval: '1h' } },
+        { id: 'sell', type: 'sell', position: { x: 240, y: 0 }, data: { sizeMode: 'quote', size: 100, repeat: true } },
+        { id: 'sma', type: 'sma', position: { x: 0, y: 120 }, data: { period: 20, operator: null, interval: '1h' } },
+        { id: 'sl', type: 'stopLoss', position: { x: 240, y: 120 }, data: {} },
+      ],
+      [
+        { id: 'e1', source: 'fall', target: 'sell', targetHandle: 'in' },
+        { id: 'e2', source: 'sma', target: 'sl', targetHandle: 'in' },
+      ],
+      'bare sma',
+    )
+    expect(compiled.ok).toBe(false)
+    if (compiled.ok) return
+    expect(compiled.errors.some((error) => error.includes('threshold'))).toBe(true)
+  })
 })
 
 describe('backtest', () => {

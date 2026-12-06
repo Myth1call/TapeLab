@@ -1,4 +1,4 @@
-import { booleanDecision, collectLeaves, decodeDecision, leafKey } from './expr'
+import { booleanDecision, collectLeaves, decisionExprs, decodeDecision, leafKey } from './expr'
 import { bytesToHex, encodeNands, evalNetlist, type NandGate } from './netlist'
 import type { CompiledCircuit, Decision, Expr, StrategyIR } from './types'
 
@@ -87,8 +87,9 @@ export function compileCircuit(ir: StrategyIR): CompiledCircuit {
   const leaves = collectLeaves(ir)
   const builder = new NetlistBuilder(leaves.length)
   const inputs = new Map(leaves.map((leaf, index) => [leafKey(leaf), builder.input(index)]))
-  const buyRaw = ir.entry ? compileExpr(ir.entry.expr, builder, inputs) : 0
-  const sellRaw = ir.exit ? compileExpr(ir.exit.expr, builder, inputs) : 0
+  const decision = decisionExprs(ir)
+  const buyRaw = decision.buy ? compileExpr(decision.buy, builder, inputs) : 0
+  const sellRaw = decision.sell ? compileExpr(decision.sell, builder, inputs) : 0
   const buy = builder.and(buyRaw, builder.not(sellRaw))
   const sell = builder.and(sellRaw, builder.not(buyRaw))
   builder.finishOutputs([buy, sell])

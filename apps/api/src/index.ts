@@ -1,6 +1,6 @@
 import 'dotenv/config'
 import { serve } from '@hono/node-server'
-import { compileGraph, finestInterval, seriesIntervals, type FlowEdge, type FlowNode, type Interval } from '@tapelab/strategy-core'
+import { compileGraph, finestInterval, resolveMarket, seriesIntervals, type FlowEdge, type FlowNode, type Interval } from '@tapelab/strategy-core'
 import {
   XLAYER_FACTORY,
   createXLayerClient,
@@ -18,7 +18,9 @@ import { getAddress } from 'viem'
 import { Prisma } from '@prisma/client'
 import { prisma, seedExampleStrategy } from './db'
 import { backtestBodySchema, graphSchema, rangeFromSettings, settingsSchema, strategyBodySchema } from './http'
-import { BinanceError, getDataProvider } from './providers/binance'
+import { getDataProvider } from './providers/binance'
+import { poolsFromSearch } from './providers/poolSearch'
+import { MarketDataError } from './providers/types'
 import { BacktestError, simulateStrategy } from './services/runBacktest'
 
 const app = new Hono()
@@ -66,6 +68,24 @@ app.get('/api/tapeout/processor', async (c) => {
     const message = error instanceof Error ? error.message : 'Processor lookup failed'
     return c.json({ error: 'PROCESSOR', message }, 400)
   }
+})
+
+const poolSearchCache = new Map<string, { at: number; hits: ReturnType<typeof poolsFromSearch> }>()
+
+app.get('/api/pools/search', async (c) => {
+  const query = (c.req.query('q') ?? '').trim().slice(0, 40)
+  if (query.length < 2) return c.json([])
+  const key = query.toLowerCase()
+  const cached = poolSearchCache.get(key)
+  if (cached && Date.now() - cached.at < 30_000) return c.json(cached.hits)
+  const response = await fetch(`https://api.geckoterminal.com/api/v2/search/pools?query=${encodeURIComponent(query)}`, {
+    headers: { accept: 'application/json;version=20230203' },
+  })
+  if (response.status === 429) return c.json({ error: 'BUSY', message: 'Pool search is busy. Try again in a minute.' }, 429)
+  if (!response.ok) return c.json({ error: 'MARKET_DATA', message: `Pool search returned ${response.status}` }, 502)
+  const hits = poolsFromSearch(await response.json())
+  poolSearchCache.set(key, { at: Date.now(), hits })
+  return c.json(hits)
 })
 
 app.get('/api/stats', async (c) => {
@@ -181,17 +201,20 @@ app.post('/api/strategies/:id/backtest', async (c) => {
     const intervals = seriesIntervals(compiled.ir)
     const clock = finestInterval(intervals, settingsResult.data.interval)
     const needed = intervals.length > 0 ? intervals : [clock]
-    const loaded = await Promise.all(
-      needed.map(async (interval) => {
-        const rows = await getDataProvider().getKlines({
-          symbol: settingsResult.data.symbol,
-          interval,
-          startTime: start,
-          endTime: end,
-        })
-        return [interval, rows] as const
-      }),
-    )
+    const market = resolveMarket(settingsResult.data.venue, settingsResult.data.symbol)
+    if (!market) {
+      return c.json({ error: 'MARKET_DATA', message: `Unknown market ${settingsResult.data.symbol}` }, 400)
+    }
+    const provider = getDataProvider(settingsResult.data.venue)
+    const loaded: [Interval, Awaited<ReturnType<typeof provider.getKlines>>][] = []
+    for (const interval of needed) {
+      loaded.push([interval, await provider.getKlines({
+        symbol: market.symbol,
+        interval,
+        startTime: start,
+        endTime: end,
+      })])
+    }
     const byInterval = Object.fromEntries(loaded) as Partial<Record<Interval, (typeof loaded)[number][1]>>
     const candles = byInterval[clock] ?? []
     const result = await simulateStrategy({
@@ -219,7 +242,8 @@ app.post('/api/strategies/:id/backtest', async (c) => {
         fills: json(result.fills),
         execution: json({
           ...result.execution,
-          symbol: settingsResult.data.symbol,
+          symbol: settingsResult.data.symbolLabel || market.label,
+          venue: settingsResult.data.venue,
           interval: clock,
           startTime: start,
           endTime: end,
@@ -238,7 +262,7 @@ app.post('/api/strategies/:id/backtest', async (c) => {
     if (error instanceof BacktestError) {
       return c.json({ error: error.code, message: error.message, details: error.details ?? null }, error.status as 400)
     }
-    if (error instanceof BinanceError) {
+    if (error instanceof MarketDataError) {
       return c.json({ error: 'MARKET_DATA', message: error.message }, error.status === 400 ? 400 : 502)
     }
     console.error(error)

@@ -87,7 +87,14 @@ export const useBuilderStore = create<BuilderState>((set) => ({
       name: strategy.name,
       nodes: withOrderSize(withCandleInterval(graph.nodes ?? [], strategy.settings.interval), strategy.settings.positionSize),
       edges: graph.edges ?? [],
-      settings: strategy.settings,
+      settings: {
+        ...DEFAULT_SETTINGS,
+        ...strategy.settings,
+        venue: strategy.settings.venue === 'uniswap' ? 'uniswap' : 'binance',
+        symbol: strategy.settings.venue === 'binance' || strategy.settings.venue === 'uniswap' || strategy.settings.venue == null
+          ? strategy.settings.symbol
+          : DEFAULT_SETTINGS.symbol,
+      },
       processorAddress: strategy.processorAddress ?? '',
       circuitId: strategy.circuitId,
     })

@@ -1,5 +1,5 @@
 import { circuitDecision, compileCircuit } from './compiler'
-import { collectLeaves, leafBitsAt, leafKey, seriesCacheForIr } from './expr'
+import { collectLeaves, evalExpr, leafBitsAt, leafKey, seriesCacheForIr } from './expr'
 import type { BacktestSimulation, Candle, CandleBook, ClosedTrade, Decision, EquityPoint, FillMarker, FillSize, Leaf, OpenPosition, StrategyIR } from './types'
 
 export function decideLocal(candles: Candle[], ir: StrategyIR, book?: CandleBook): Decision[] {
@@ -322,6 +322,18 @@ export function startRuleRun(input: {
   let coveredShort = false
   const underLimit = (count: number, limit?: number) => limit == null || count < limit
 
+  function valuesAt(index: number): Map<string, boolean> | null {
+    const mark = input.candles[index].close
+    const pnl = new Map<string, boolean>()
+    for (const leaf of circuit.leaves) {
+      if (leaf.type !== 'pnl') continue
+      pnl.set(leafKey(leaf), pnlOn(leaf, mark, lots))
+    }
+    const bits = leafBitsAt(circuit.leaves, index, cache, pnl)
+    if (!bits) return null
+    return new Map(circuit.leaves.map((leaf, bit) => [leafKey(leaf), bits[bit]]))
+  }
+
   return {
     circuit,
     bitsAt(index: number) {
@@ -344,9 +356,10 @@ export function startRuleRun(input: {
       const shorts = lots.filter((lot) => lot.side === 'short')
       const longBook = positionOf(longs)
       const shortBook = positionOf(shorts)
-      if (signal === 'BUY' && fill && fill.open > 0 && underLimit(buyFills, input.entryLimit)) {
+      const handled = Boolean(fill && fill.open > 0 && closeFromSignal(index, signal, fill))
+      if (!handled && signal === 'BUY' && fill && fill.open > 0 && underLimit(buyFills, input.entryLimit)) {
         const coverLot = Boolean(lotSell && newest?.side === 'short')
-        const coverBook = !coverLot && shorts.length > 0 && input.entrySize?.mode === 'percent'
+        const coverBook = !coverLot && shorts.length > 0 && input.entrySize?.mode !== 'quote'
         if ((coverLot || coverBook) && shortBook && (entryRepeat || !coveredShort)) {
           const quantity = coverLot ? newest.quantity : sellQuantity(shortBook.quantity, fill.open, input.entrySize)
           const taken = consumeSide(lots, 'short', quantity)
@@ -371,7 +384,7 @@ export function startRuleRun(input: {
             buyFills += 1
             coveredShort = lots.some((lot) => lot.side === 'short')
           }
-        } else if (entryRepeat || longs.length === 0) {
+        } else if (input.entrySize && (entryRepeat || longs.length === 0)) {
           const budget = Math.min(cash, buyBudget(cash, input.positionSize, input.entrySize))
           const fee = budget * input.feeRate
           const net = budget - fee
@@ -390,7 +403,7 @@ export function startRuleRun(input: {
             fills.push({ time: fill.time, side: 'BUY', price: fill.open })
           }
         }
-      } else if (signal === 'SELL' && fill && fill.open > 0 && underLimit(sellFills, input.exitLimit)) {
+      } else if (!handled && signal === 'SELL' && fill && fill.open > 0 && underLimit(sellFills, input.exitLimit)) {
         const closeLot = Boolean(lotSell && newest?.side === 'long')
         if (closeLot && longBook && (exitRepeat || !soldThisPosition)) {
           const taken = consumeSide(lots, 'long', newest.quantity)
@@ -420,12 +433,43 @@ export function startRuleRun(input: {
       }
       if (fill) equity.push({ time: fill.time, value: markedEquity(cash, lots, fill.close) })
 
+      function closeFromSignal(bar: number, decision: Decision, filled: Candle): boolean {
+        if (decision !== 'BUY' && decision !== 'SELL') return false
+        const values = valuesAt(bar)
+        if (!values) return false
+        const rules = (input.ir.protections ?? []).filter((rule) => rule.signal && evalExpr(rule.signal, values))
+        if (rules.length === 0) return false
+        const side = input.ir.exit?.sizeMode === 'quote' ? 'short' : 'long'
+        if (side === 'short' && decision !== 'BUY') return false
+        if (side === 'long' && decision !== 'SELL') return false
+        const native = side === 'short' ? input.ir.entry?.expr : input.ir.exit?.expr
+        if (native && evalExpr(native, values)) return false
+        const scope = rules.every((rule) => rule.scope === 'lot') ? 'lot' : 'position'
+        const book = lots.filter((lot) => lot.side === side)
+        if (book.length === 0) return true
+        if (scope === 'lot') {
+          const oldest = lots.find((lot) => lot.side === side)
+          const taken = oldest ? takeLot(lots, oldest) : null
+          if (!taken) return true
+          if (side === 'short') settleShort(taken, filled)
+          else settleLong(taken, filled)
+          return true
+        }
+        const position = positionOf(book)
+        if (!position) return true
+        const taken = consumeSide(lots, side, position.quantity)
+        if (!taken) return true
+        if (side === 'short') settleShort(taken, filled)
+        else settleLong(taken, filled)
+        return true
+      }
+
       function applyProtections(mark: number, filled: Candle) {
         const rules = input.ir.protections ?? []
         if (rules.length === 0 || !(mark > 0)) return
         for (const lot of [...lots]) {
           const pct = profitPct(lot, mark)
-          const hit = rules.find((rule) => rule.scope === 'lot' && (rule.kind === 'stopLoss' ? pct <= -rule.percent : pct >= rule.percent))
+          const hit = rules.find((rule) => !rule.signal && rule.scope === 'lot' && rule.percent != null && (rule.kind === 'stopLoss' ? pct <= -rule.percent : pct >= rule.percent))
           if (!hit) continue
           const taken = takeLot(lots, lot)
           if (!taken) continue
@@ -433,7 +477,7 @@ export function startRuleRun(input: {
           else settleShort(taken, filled)
         }
         for (const rule of rules) {
-          if (rule.scope !== 'position') continue
+          if (rule.signal || rule.scope !== 'position' || rule.percent == null) continue
           for (const side of ['short', 'long'] as const) {
             const book = lots.filter((lot) => lot.side === side)
             const pct = bookProfitPct(book, mark)

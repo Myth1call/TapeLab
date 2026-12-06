@@ -1,4 +1,5 @@
 export * from './types'
+export * from './markets'
 export * from './indicators'
 export * from './expr'
 export * from './netlist'

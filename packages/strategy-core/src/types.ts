@@ -88,8 +88,9 @@ export interface OrderRepeat {
 
 export interface ProtectionRule {
   kind: 'takeProfit' | 'stopLoss'
-  scope: 'position' | 'lot'
-  percent: number
+  scope?: 'position' | 'lot'
+  percent?: number
+  signal?: Expr
 }
 
 export interface StrategyIR {
@@ -135,8 +136,13 @@ export interface StrategyGraph {
   edges: FlowEdge[]
 }
 
+export const VENUES = ['binance', 'uniswap'] as const
+export type Venue = (typeof VENUES)[number]
+
 export interface StrategySettings {
+  venue: Venue
   symbol: string
+  symbolLabel?: string | null
   interval: Interval
   initialCapital: number
   feeRate: number
@@ -182,6 +188,7 @@ export const LIMITS = {
 } as const
 
 export const DEFAULT_SETTINGS: StrategySettings = {
+  venue: 'binance',
   symbol: 'BTCUSDT',
   interval: '1h',
   initialCapital: 1000,
