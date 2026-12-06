@@ -44,6 +44,30 @@ export function sma(values: number[], period: number): (number | null)[] {
   return out
 }
 
+export function relativeVolume(
+  volumes: number[],
+  period: number,
+): (number | null)[] {
+  const out: (number | null)[] =
+    Array(volumes.length).fill(null)
+
+  if (!Number.isInteger(period) || period < 1) {
+    return out
+  }
+
+  const average = sma(volumes, period)
+
+  for (let i = period; i < volumes.length; i++) {
+    const avg = average[i - 1]
+
+    if (avg == null || avg <= 0) continue
+
+    out[i] = volumes[i] / avg
+  }
+
+  return out
+}
+
 export function ema(values: number[], period: number): (number | null)[] {
   const out: (number | null)[] = Array(values.length).fill(null)
   if (period < 1 || values.length < period) return out
@@ -139,8 +163,26 @@ export function computeSeries(series: SeriesRef, candles: Candle[]): (number | n
       return closes
     case 'VOLUME': {
       const volumes = candles.map((candle) => candle.volume)
-      const period = series.period ?? 1
-      return period <= 1 ? volumes : sma(volumes, period)
+
+      const volumeType = series.volumeType ??
+        ((series.period ?? 1) <= 1 ? 'current' : 'average')
+
+      const period = series.period ??
+        (volumeType === 'current' ? 1 : 20)
+
+      if (volumeType === 'current') {
+        return volumes
+      }
+
+      if (volumeType === 'average') {
+        return sma(volumes, period)
+      }
+
+      if (volumeType === 'relative') {
+        return relativeVolume(volumes, period)
+      }
+
+      return Array(candles.length).fill(null)
     }
     case 'RSI':
       return rsi(closes, series.period ?? 14)

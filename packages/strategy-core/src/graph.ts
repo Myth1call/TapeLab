@@ -42,9 +42,16 @@ export function defaultParams(type: BlockType): BlockParams {
     case 'priceChange':
       return { period: 1, operator: 'LESS_THAN', value: -5, interval: '1h' }
     case 'volume':
-      return { period: 20, operator: null, interval: '1h' }
+      return {
+        volumeType: 'average',
+        period: 20,
+        operator: null,
+        interval: '1h',
+      }
     case 'price':
-      return { interval: '1h' }
+      return {
+        interval: '1h',
+      }
     case 'pnl':
       return { pnlScope: 'position', value: 5 }
     case 'buy':
@@ -88,12 +95,63 @@ export function blockTitle(type: BlockType): string {
 export function blockSubtitle(type: BlockType, data: BlockParams): string {
   if (INDICATORS.has(type)) {
     const interval = data.interval ? data.interval.toUpperCase() : ''
-    if (type === 'price') return interval
+    if (type === 'price') {
+      const body = data.value != null
+        ? `${data.value} USDT`
+        : 'Market Price'
+
+      return interval ? `${body} · ${interval}` : body
+    }
+    
     if (type === 'priceChange') {
       const bars = data.period ?? 1
-      const magnitude = Math.abs(data.value ?? 5)
-      const direction = data.operator === 'GREATER_THAN' ? 'rise' : 'fall'
-      const body = `${bars} ${direction} ${magnitude}%`
+      const value = data.value ?? -5
+      const magnitude = Math.abs(value)
+
+      let body: string
+
+      if (data.operator === 'GREATER_THAN' && value > 0) {
+        body = `Increase > ${magnitude}%`
+      } else if (data.operator === 'LESS_THAN' && value < 0) {
+        body = `Decrease > ${magnitude}%`
+      } else {
+        body = data.operator
+          ? `${opSymbol(data.operator)} ${value}%`
+          : 'Series only'
+      }
+
+      const periodLabel =
+        `${bars} ${bars === 1 ? 'bar' : 'bars'}`
+
+      return [body, periodLabel, interval]
+        .filter(Boolean)
+        .join(' · ')
+    }
+    if (type === 'volume') {
+      const period = data.period ?? 1
+
+      const volumeType = data.volumeType ??
+        (period <= 1 ? 'current' : 'average')
+
+      const periodLabel =
+        Number.isInteger(period) && period > 0
+          ? String(period)
+          : '—'
+
+      const modeLabel =
+        volumeType === 'relative'
+          ? `Relative (${periodLabel})`
+          : volumeType === 'average'
+            ? `Average (${periodLabel})`
+            : 'Current'
+
+      const suffix =
+        volumeType === 'relative' ? '×' : ''
+
+      const body = data.operator
+        ? `${modeLabel} ${opSymbol(data.operator)} ${data.value ?? '—'}${suffix}`
+        : modeLabel
+
       return interval ? `${body} · ${interval}` : body
     }
     const head =
@@ -328,15 +386,49 @@ function conditionFrom(
     }
     return { type: 'condition', left, operator, right: { type: 'series', series: seriesFrom(rightNode, errors, fallbackInterval) } }
   }
-  if (operator === 'CROSSES_ABOVE' || operator === 'CROSSES_BELOW') {
-    errors.push(`${blockTitle(node.type)} needs two series.`)
+  const hasPriceTarget =
+  leftNode.type === 'price' &&
+  leftNode.data.value != null
+
+  const threshold = hasPriceTarget
+    ? leftNode.data.value
+    : node.data.value
+
+  if (
+    (operator === 'CROSSES_ABOVE' ||
+      operator === 'CROSSES_BELOW') &&
+    threshold == null
+  ) {
+    errors.push(
+      `${blockTitle(node.type)} needs a target price or a second series.`
+    )
     return null
   }
-  if (node.data.value == null || Number.isNaN(Number(node.data.value))) {
-    errors.push(`${blockTitle(node.type)} needs a threshold, or a second series.`)
+
+  if (
+    threshold == null ||
+    !Number.isFinite(threshold)
+  ) {
+    errors.push(
+      `${blockTitle(node.type)} needs a valid threshold or a second series.`
+    )
     return null
   }
-  return { type: 'condition', left, operator, right: { type: 'number', value: Number(node.data.value) } }
+
+  if (hasPriceTarget && threshold <= 0) {
+    errors.push('Price must be greater than 0.')
+    return null
+  }
+
+  return {
+    type: 'condition',
+    left,
+    operator,
+    right: {
+      type: 'number',
+      value: threshold,
+    },
+  }
 }
 
 function seriesFrom(node: FlowNode, errors: string[], fallbackInterval: Interval): SeriesRef {
@@ -364,9 +456,32 @@ function seriesFrom(node: FlowNode, errors: string[], fallbackInterval: Interval
       return { indicator: 'PRICE_CHANGE', period, interval }
     }
     case 'volume': {
-      const period = finite(data.period, 1)
-      if (period < 1) errors.push('Volume period must be at least 1.')
-      return { indicator: 'VOLUME', period, interval }
+      const volumeType = data.volumeType ??
+        ((data.period ?? 1) <= 1 ? 'current' : 'average')
+
+      const period =
+        volumeType === 'current'
+          ? 1
+          : finite(data.period, 20)
+
+      if (
+        volumeType !== 'current' &&
+        volumeType !== 'average' &&
+        volumeType !== 'relative'
+      ) {
+        errors.push('Invalid volume type.')
+      }
+
+      if (!Number.isInteger(period) || period < 1) {
+        errors.push('Volume period must be a positive integer.')
+      }
+
+      return {
+        indicator: 'VOLUME',
+        period,
+        interval,
+        volumeType,
+      }
     }
     case 'macd': {
       const fast = finite(data.fast, 12)
@@ -442,8 +557,8 @@ export const BLOCK_CATALOG: { category: string; blocks: { type: BlockType; hint:
       { type: 'ema', hint: 'Exponential moving average' },
       { type: 'macd', hint: 'Histogram vs zero or a level' },
       { type: 'priceChange', hint: 'Percent move' },
-      { type: 'volume', hint: 'Base volume or its average' },
-      { type: 'price', hint: 'Candle close' },
+      { type: 'volume', hint: 'Current, average or relative trading volume' },
+      { type: 'price', hint: 'Closing price and optional target price' },
       { type: 'pnl', hint: 'Profit of the open position' },
     ],
   },

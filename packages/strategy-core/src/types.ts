@@ -24,6 +24,7 @@ export const BLOCK_TYPES = [
 ] as const
 
 export type BlockType = (typeof BLOCK_TYPES)[number]
+export type VolumeType = 'current' | 'average' | 'relative'
 
 export type CompareOp =
   | 'GREATER_THAN'
@@ -48,6 +49,7 @@ export interface SeriesRef {
   slow?: number
   signal?: number
   interval?: Interval
+  volumeType?: VolumeType
 }
 
 export interface ConditionLeaf {
@@ -99,6 +101,7 @@ export interface BlockParams {
   operator?: CompareOp | null
   value?: number
   interval?: Interval
+  volumeType?: VolumeType
   sizeMode?: SizeMode
   size?: number
   repeat?: boolean
