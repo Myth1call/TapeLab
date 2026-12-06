@@ -1,8 +1,13 @@
 import { z } from 'zod'
-import { BLOCK_TYPES, INTERVALS, VENUES } from '@tapelab/strategy-core'
+import { BLOCK_TYPES, INTERVALS, VENUES, okxInstId } from '@tapelab/strategy-core'
+
+const venueSchema = z.preprocess(
+  (value) => (value == null || value === '' || value === 'binance' ? 'okx' : value),
+  z.enum(VENUES),
+)
 
 export const settingsSchema = z.object({
-  venue: z.enum(VENUES).default('binance'),
+  venue: venueSchema,
   symbol: z.string().trim().min(2).max(80),
   symbolLabel: z.string().trim().max(80).nullable().optional(),
   interval: z.enum(INTERVALS),
@@ -12,6 +17,10 @@ export const settingsSchema = z.object({
   lookbackDays: z.number().int().min(1).max(365),
   startTime: z.number().int().positive().nullable().optional(),
   endTime: z.number().int().positive().nullable().optional(),
+}).transform((settings) => {
+  if (settings.venue !== 'okx') return settings
+  const instId = okxInstId(settings.symbol)
+  return instId ? { ...settings, symbol: instId } : settings
 })
 
 export const graphSchema = z.object({

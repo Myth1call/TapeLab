@@ -130,6 +130,45 @@ describe('compiler', () => {
     expect(compiled.summary.join('\n')).toContain('Stop loss closes the whole position at -3%')
   })
 
+  it('keeps a negative PnL percent as a loss threshold', () => {
+    const compiled = compileGraph(
+      [
+        { id: 'rise', type: 'priceChange', position: { x: 0, y: 0 }, data: { period: 1, operator: 'GREATER_THAN', value: 0, interval: '1h' } },
+        { id: 'buy', type: 'buy', position: { x: 220, y: 0 }, data: { sizeMode: 'quote', size: 100 } },
+        { id: 'pnl', type: 'pnl', position: { x: 0, y: 80 }, data: { pnlScope: 'position', value: -4 } },
+        { id: 'sell', type: 'sell', position: { x: 220, y: 80 }, data: { sizeMode: 'percent', size: 100 } },
+        { id: 'pnlTp', type: 'pnl', position: { x: 0, y: 160 }, data: { pnlScope: 'lot', value: -2 } },
+        { id: 'tp', type: 'takeProfit', position: { x: 220, y: 160 }, data: { pnlScope: 'lot' } },
+      ],
+      [
+        { id: 'e0', source: 'rise', target: 'buy', targetHandle: 'in' },
+        { id: 'e', source: 'pnl', target: 'sell', targetHandle: 'in' },
+        { id: 'tpEdge', source: 'pnlTp', target: 'tp', targetHandle: 'in' },
+      ],
+      'loss',
+    )
+    expect(compiled.ok).toBe(true)
+    if (!compiled.ok) return
+    expect(compiled.ir.exit?.expr).toEqual({ type: 'pnl', scope: 'position', percent: -4 })
+    expect(compiled.ir.protections).toEqual([{ kind: 'takeProfit', scope: 'lot', percent: -2 }])
+    expect(compiled.summary.join('\n')).toContain('position PnL -4%')
+    expect(compiled.summary.join('\n')).toContain('each open lot that reaches -2%')
+  })
+
+  it('rejects a PnL percent of zero', () => {
+    const compiled = compileGraph(
+      [
+        { id: 'pnl', type: 'pnl', position: { x: 0, y: 0 }, data: { pnlScope: 'position', value: 0 } },
+        { id: 'sell', type: 'sell', position: { x: 220, y: 0 }, data: { sizeMode: 'percent', size: 100 } },
+      ],
+      [{ id: 'e', source: 'pnl', target: 'sell', targetHandle: 'in' }],
+      'zero',
+    )
+    expect(compiled.ok).toBe(false)
+    if (compiled.ok) return
+    expect(compiled.errors.join('\n')).toContain('PnL percent cannot be 0.')
+  })
+
   it('connects a price rise to take profit and publishes that exit', () => {
     const compiled = compileGraph(
       [
@@ -360,6 +399,57 @@ describe('backtest', () => {
     expect(result.trades[0].exitPrice).toBe(84)
     expect(result.metrics.openPosition).toBeNull()
     expect(result.metrics.finalCapital).toBeCloseTo(1005)
+  })
+
+  it('sells a long when its PnL reaches a negative percent', () => {
+    const ir: StrategyIR = {
+      version: 1,
+      name: 'loss pnl',
+      entry: {
+        action: 'BUY',
+        expr: { type: 'condition', left: { indicator: 'PRICE' }, operator: 'GREATER_THAN', right: { type: 'number', value: 99 } },
+        sizeMode: 'quote',
+        size: 100,
+      },
+      exit: { action: 'SELL', expr: { type: 'pnl', scope: 'position', percent: -5 }, sizeMode: 'percent', size: 100 },
+    }
+    const result = runBacktest({
+      candles: [candle(0, 100), candle(1, 100, 95), candle(2, 95)],
+      ir,
+      initialCapital: 1000,
+      feeRate: 0,
+      positionSize: 1,
+      entrySize: { mode: 'quote', value: 100 },
+      exitSize: { mode: 'percent', value: 100 },
+    })
+    expect(result.fills.map((fill) => fill.side)).toEqual(['BUY', 'SELL'])
+    expect(result.trades[0].exitPrice).toBe(95)
+    expect(result.trades[0].pnl).toBeCloseTo(-5)
+  })
+
+  it('closes a long at a negative take-profit percent', () => {
+    const ir: StrategyIR = {
+      version: 1,
+      name: 'negative take profit',
+      entry: {
+        action: 'BUY',
+        expr: { type: 'condition', left: { indicator: 'PRICE' }, operator: 'GREATER_THAN', right: { type: 'number', value: 99 } },
+        sizeMode: 'quote',
+        size: 100,
+      },
+      exit: null,
+      protections: [{ kind: 'takeProfit', scope: 'position', percent: -5 }],
+    }
+    const result = runBacktest({
+      candles: [candle(0, 100), candle(1, 100, 95), candle(2, 95)],
+      ir,
+      initialCapital: 1000,
+      feeRate: 0,
+      positionSize: 1,
+      entrySize: { mode: 'quote', value: 100 },
+    })
+    expect(result.fills.map((fill) => fill.side)).toEqual(['BUY', 'SELL'])
+    expect(result.trades[0].pnl).toBeCloseTo(-5)
   })
 
   it('sells the newest lot first when that lot is up 5%', () => {

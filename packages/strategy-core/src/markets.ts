@@ -4,20 +4,14 @@ export interface Market {
   id: string
   venue: Venue
   label: string
-  /** Passed to the data provider. Binance uses a ticker. Uniswap uses network:pool. */
+  /** Passed to the data provider. OKX uses BTC-USDT. Uniswap uses network:pool. */
   symbol: string
 }
 
+const OKX_PAIRS = ['BTC-USDT', 'ETH-USDT', 'SOL-USDT', 'BNB-USDT', 'XRP-USDT', 'DOGE-USDT', 'OKB-USDT', 'AVAX-USDT', 'LINK-USDT']
+
 export const MARKETS: Market[] = [
-  { id: 'BTCUSDT', venue: 'binance', label: 'BTCUSDT', symbol: 'BTCUSDT' },
-  { id: 'ETHUSDT', venue: 'binance', label: 'ETHUSDT', symbol: 'ETHUSDT' },
-  { id: 'SOLUSDT', venue: 'binance', label: 'SOLUSDT', symbol: 'SOLUSDT' },
-  { id: 'BNBUSDT', venue: 'binance', label: 'BNBUSDT', symbol: 'BNBUSDT' },
-  { id: 'XRPUSDT', venue: 'binance', label: 'XRPUSDT', symbol: 'XRPUSDT' },
-  { id: 'DOGEUSDT', venue: 'binance', label: 'DOGEUSDT', symbol: 'DOGEUSDT' },
-  { id: 'OKBUSDT', venue: 'binance', label: 'OKBUSDT', symbol: 'OKBUSDT' },
-  { id: 'AVAXUSDT', venue: 'binance', label: 'AVAXUSDT', symbol: 'AVAXUSDT' },
-  { id: 'LINKUSDT', venue: 'binance', label: 'LINKUSDT', symbol: 'LINKUSDT' },
+  ...OKX_PAIRS.map((pair) => ({ id: pair, venue: 'okx' as const, label: pair, symbol: pair })),
   {
     id: 'eth-weth-usdc',
     venue: 'uniswap',
@@ -105,12 +99,23 @@ export function defaultMarket(venue: Venue): Market {
   return market
 }
 
+/** OKX instrument id. Accepts BTC-USDT and a saved Binance ticker such as BTCUSDT. */
+export function okxInstId(id: string): string | null {
+  const upper = id.trim().toUpperCase()
+  if (/^[A-Z0-9]{1,20}-[A-Z0-9]{2,10}$/.test(upper)) return upper
+  const legacy = /^([A-Z0-9]{2,15})(USDT|USDC)$/.exec(upper)
+  if (!legacy) return null
+  return `${legacy[1]}-${legacy[2]}`
+}
+
 export function resolveMarket(venue: Venue, id: string): { symbol: string; label: string } | null {
   const listed = marketById(id)
   if (listed?.venue === venue) return { symbol: listed.symbol, label: listed.label }
-  if (venue === 'binance' && /^[A-Za-z0-9]{5,20}$/.test(id)) {
-    const symbol = id.toUpperCase()
-    return { symbol, label: symbol }
+  if (venue === 'okx') {
+    const instId = okxInstId(id)
+    if (!instId) return null
+    const catalog = MARKETS.find((market) => market.venue === 'okx' && market.symbol === instId)
+    return { symbol: instId, label: catalog?.label ?? instId }
   }
   const pool = /^([a-z0-9_-]{2,32}):(0x[a-fA-F0-9]{40})$/.exec(id)
   if (venue === 'uniswap' && pool) return { symbol: `${pool[1]}:${pool[2].toLowerCase()}`, label: id }

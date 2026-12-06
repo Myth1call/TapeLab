@@ -1,5 +1,6 @@
 import {
   DEFAULT_SETTINGS,
+  okxInstId,
   type BlockParams,
   type BlockType,
   type Interval,
@@ -90,10 +91,10 @@ export const useBuilderStore = create<BuilderState>((set) => ({
       settings: {
         ...DEFAULT_SETTINGS,
         ...strategy.settings,
-        venue: strategy.settings.venue === 'uniswap' ? 'uniswap' : 'binance',
-        symbol: strategy.settings.venue === 'binance' || strategy.settings.venue === 'uniswap' || strategy.settings.venue == null
+        venue: strategy.settings.venue === 'uniswap' ? 'uniswap' : 'okx',
+        symbol: strategy.settings.venue === 'uniswap'
           ? strategy.settings.symbol
-          : DEFAULT_SETTINGS.symbol,
+          : (okxInstId(strategy.settings.symbol) ?? DEFAULT_SETTINGS.symbol),
       },
       processorAddress: strategy.processorAddress ?? '',
       circuitId: strategy.circuitId,

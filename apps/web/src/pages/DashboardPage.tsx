@@ -1,8 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from 'react-router-dom'
-import { formatUnits } from 'viem'
 import { Shell } from '@/components/Shell'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { api } from '@/lib/api'
 import { formatPct } from '@/lib/utils'
@@ -24,43 +22,12 @@ export function DashboardPage() {
           <Button onClick={() => { reset(); navigate('/builder') }}>Builder</Button>
         </div>
         <div className="grid grid-cols-2 border-y border-ink-700 md:grid-cols-4">
-          <Stat label="Strategies" value={stats.data ? String(stats.data.strategies) : '—'} />
-          <Stat label="Backtests" value={stats.data ? String(stats.data.backtests) : '—'} />
-          <Stat label="Processors" value={tapeout.data ? tapeout.data.cpuCount : '—'} />
-          <Stat label="Block" value={tapeout.data ? tapeout.data.blockNumber : '—'} />
+          <Stat label="Strategies" value={stats.data ? String(stats.data.strategies) : '—'} hint="Saved in TapeLab" />
+          <Stat label="Backtests" value={stats.data ? String(stats.data.backtests) : '—'} hint="Runs stored in TapeLab" />
+          <Stat label="Processors" value={tapeout.data ? tapeout.data.cpuCount : '—'} hint="TapeOut processors created on X Layer" />
+          <Stat label="Block" value={tapeout.data ? tapeout.data.blockNumber : '—'} hint="Latest X Layer block" />
         </div>
-
-        <section className="mt-6">
-          <div className="mb-3 flex items-center gap-4 text-sm">
-            <span className="border-b-2 border-white pb-2">TapeOut</span>
-          </div>
-            {tapeout.isLoading && <p className="text-sm text-mist">Reading X Layer…</p>}
-            {tapeout.error && <p className="text-sm text-sell">{(tapeout.error as Error).message}</p>}
-            {tapeout.data && (
-              <div className="grid gap-4 lg:grid-cols-[1.3fr_1fr]">
-                <div className="space-y-2 text-sm">
-                  <div className="flex flex-wrap gap-2">
-                    <Badge tone={tapeout.data.referenceMatchesDocumentedAnd ? 'buy' : 'sell'}>AND</Badge>
-                    <Badge tone={tapeout.data.implementationMatchesTap02 ? 'tape' : 'sell'}>TAP-02</Badge>
-                    <Badge>{tapeout.data.factorySealed ? 'Sealed' : 'Open'}</Badge>
-                  </div>
-                  <p className="font-mono text-xs text-mist">
-                    {tapeout.data.tapeoutFeeWei ? `${formatUnits(BigInt(tapeout.data.tapeoutFeeWei), 18)} OKB` : tapeout.data.tapeoutFeeError}
-                  </p>
-                </div>
-                <div>
-                  <div className="grid grid-cols-4 gap-2 font-mono text-xs">
-                    {tapeout.data.andTruthTable.map((row) => (
-                      <div key={row.input} className="rounded-md border border-ink-700 px-2 py-2">
-                        <div className="text-mist">{row.input.toString(2).padStart(2, '0')}</div>
-                        <div className="text-base text-white">{row.output}</div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            )}
-        </section>
+        {tapeout.error && <p className="mt-3 text-sm text-sell">{(tapeout.error as Error).message}</p>}
 
         <div className="mt-8 grid gap-8 lg:grid-cols-2">
           <section>
@@ -100,11 +67,12 @@ export function DashboardPage() {
   )
 }
 
-function Stat({ label, value }: { label: string; value: string }) {
+function Stat({ label, value, hint }: { label: string; value: string; hint: string }) {
   return (
     <div className="px-1 py-3">
       <div className="text-xs text-mist">{label}</div>
       <div className="mt-1 text-lg">{value}</div>
+      <div className="mt-1 text-[11px] leading-4 text-mist">{hint}</div>
     </div>
   )
 }

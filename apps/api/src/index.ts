@@ -5,7 +5,6 @@ import {
   XLAYER_FACTORY,
   createXLayerClient,
   factoryAbi,
-  probeTapeout,
   processorAbi,
   readCircuit,
   readProcessorFee,
@@ -18,7 +17,7 @@ import { getAddress } from 'viem'
 import { Prisma } from '@prisma/client'
 import { prisma, seedExampleStrategy } from './db'
 import { backtestBodySchema, graphSchema, rangeFromSettings, settingsSchema, strategyBodySchema } from './http'
-import { getDataProvider } from './providers/binance'
+import { getDataProvider } from './providers/okx'
 import { poolsFromSearch } from './providers/poolSearch'
 import { MarketDataError } from './providers/types'
 import { BacktestError, simulateStrategy } from './services/runBacktest'
@@ -34,7 +33,11 @@ app.get('/api/health', (c) => c.json({ ok: true, service: 'tapelab-api' }))
 app.get('/api/tapeout/status', async (c) => {
   if (probeCache && Date.now() - probeCache.at < 15_000) return c.json(probeCache.body)
   try {
-    const body = await probeTapeout(client)
+    const [blockNumber, cpuCount] = await Promise.all([
+      client.getBlockNumber(),
+      client.readContract({ address: XLAYER_FACTORY, abi: factoryAbi, functionName: 'cpuCount' }),
+    ])
+    const body = { blockNumber: blockNumber.toString(), cpuCount: cpuCount.toString() }
     probeCache = { at: Date.now(), body }
     return c.json(body)
   } catch (error) {

@@ -136,7 +136,7 @@ export interface StrategyGraph {
   edges: FlowEdge[]
 }
 
-export const VENUES = ['binance', 'uniswap'] as const
+export const VENUES = ['okx', 'uniswap'] as const
 export type Venue = (typeof VENUES)[number]
 
 export interface StrategySettings {
@@ -188,8 +188,8 @@ export const LIMITS = {
 } as const
 
 export const DEFAULT_SETTINGS: StrategySettings = {
-  venue: 'binance',
-  symbol: 'BTCUSDT',
+  venue: 'okx',
+  symbol: 'BTC-USDT',
   interval: '1h',
   initialCapital: 1000,
   feeRate: 0.001,

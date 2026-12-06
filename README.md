@@ -1,6 +1,6 @@
 # TapeLab
 
-Visual trading strategy backtester. Build a strategy from blocks, replay it on Binance history, and compile the decision logic into a TapeOut circuit on X Layer.
+Visual trading strategy backtester. Build a strategy from blocks, replay it on OKX history, and compile the decision logic into a TapeOut circuit on X Layer.
 
 TapeLab does not send live orders.
 
@@ -60,7 +60,7 @@ Unit tests cover RSI, SMA, EMA, price change, fees, the single-position rule, ne
 
 ```text
 apps/web          interface
-apps/api          Hono API, Binance, Prisma
+apps/api          Hono API, OKX, Prisma
 packages/strategy-core
 packages/tapeout
 packages/contracts   TAP-02 interface only

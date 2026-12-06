@@ -206,7 +206,7 @@ function describeRight(leaf: ConditionLeaf): string {
 }
 
 export function describeExpr(expr: Expr): string {
-  if (expr.type === 'pnl') return `${expr.scope} PnL +${expr.percent}%`
+  if (expr.type === 'pnl') return `${expr.scope} PnL ${expr.percent > 0 ? '+' : ''}${expr.percent}%`
   if (expr.type === 'condition' && expr.left.indicator === 'PRICE_CHANGE' && expr.right.type === 'number') {
     const magnitude = Math.abs(expr.right.value)
     const direction = expr.operator === 'GREATER_THAN' ? 'rises' : expr.operator === 'LESS_THAN' ? 'falls' : 'equals'
@@ -232,8 +232,9 @@ export function describeStrategy(ir: StrategyIR): string[] {
       continue
     }
     if (rule.scope == null || rule.percent == null) continue
-    const sign = rule.kind === 'stopLoss' ? '-' : '+'
-    const scope = rule.scope === 'lot' ? `each open lot that reaches ${sign}${rule.percent}%` : `the whole position at ${sign}${rule.percent}%`
+    const target = rule.percent < 0 || rule.kind !== 'stopLoss' ? rule.percent : -rule.percent
+    const signed = `${target > 0 ? '+' : ''}${target}%`
+    const scope = rule.scope === 'lot' ? `each open lot that reaches ${signed}` : `the whole position at ${signed}`
     lines.push(`${name} closes ${scope}`)
   }
   lines.push('HOLD when neither side fires, or when both fire together')

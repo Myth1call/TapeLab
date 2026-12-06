@@ -6,7 +6,7 @@ import { useBuilderStore } from '@/stores/builder'
 export function MarketPicker() {
   const settings = useBuilderStore((state) => state.settings)
   const setSettings = useBuilderStore((state) => state.setSettings)
-  const venue: Venue = settings.venue === 'uniswap' ? 'uniswap' : 'binance'
+  const venue: Venue = settings.venue === 'uniswap' ? 'uniswap' : 'okx'
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [remote, setRemote] = useState<PoolSearchHit[]>([])

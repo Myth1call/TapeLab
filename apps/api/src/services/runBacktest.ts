@@ -60,7 +60,7 @@ export async function simulateStrategy(input: {
   client: XLayerClient
 }) {
   if (input.candles.length < 2) {
-    throw new BacktestError('Binance returned fewer than two candles for that range.', 400, 'NO_CANDLES')
+    throw new BacktestError('The price feed returned fewer than two candles for that range.', 400, 'NO_CANDLES')
   }
   if (input.candles.length > LIMITS.maxCandles) {
     throw new BacktestError(

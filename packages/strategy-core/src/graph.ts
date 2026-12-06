@@ -109,7 +109,7 @@ export function blockSubtitle(type: BlockType, data: BlockParams): string {
     const body = data.operator ? `${head} ${opSymbol(data.operator)} ${data.value ?? 0}` : head
     return interval ? `${body} · ${interval}` : body
   }
-  if (type === 'pnl') return `${data.pnlScope === 'lot' ? 'lot' : 'position'} +${Math.abs(data.value ?? 5)}%`
+  if (type === 'pnl') return `${data.pnlScope === 'lot' ? 'lot' : 'position'} ${signedPercent(Number(data.value ?? 5))}`
   if (type === 'takeProfit' || type === 'stopLoss') return data.pnlScope === 'lot' ? 'one trade' : data.pnlScope === 'position' ? 'position' : ''
   if ((type === 'buy' || type === 'sell') && data.size != null) {
     const sizeLabel = data.sizeMode === 'quote' ? (type === 'sell' ? `${data.size} USDT short` : `${data.size} USDT`) : `${data.size}%`
@@ -227,8 +227,8 @@ export function compileGraph(nodes: FlowNode[], edges: FlowEdge[], name: string,
     visiting.add(node.id)
     try {
       if (node.type === 'pnl') {
-        const percent = Math.abs(Number(node.data.value ?? 5))
-        if (!(percent > 0)) errors.push('PnL percent must be greater than 0.')
+        const percent = readPnlPercent(node.data.value, errors)
+        if (percent == null) return null
         return { type: 'pnl', scope: node.data.pnlScope === 'lot' ? 'lot' : 'position', percent }
       }
       if (INDICATORS.has(node.type)) {
@@ -306,8 +306,8 @@ function protectionsFrom(
     }
     const scope = closeScope(node, source)
     if (source.type === 'pnl') {
-      const percent = Math.abs(Number(source.data.value ?? 5))
-      if (!(percent > 0)) errors.push('PnL percent must be greater than 0.')
+      const percent = readPnlPercent(source.data.value, errors)
+      if (percent == null) continue
       rules.push({ kind: node.type, scope, percent })
       continue
     }
@@ -471,6 +471,20 @@ function repeatFrom(node: FlowNode, errors: string[]): Partial<OrderRepeat> {
     else order.repeatLimit = node.data.repeatLimit
   }
   return order
+}
+
+function readPnlPercent(value: unknown, errors: string[]): number | null {
+  const percent = Number(value ?? 5)
+  if (!Number.isFinite(percent) || percent === 0) {
+    errors.push('PnL percent cannot be 0.')
+    return null
+  }
+  return percent
+}
+
+function signedPercent(percent: number): string {
+  if (!Number.isFinite(percent) || percent === 0) return '+5%'
+  return `${percent > 0 ? '+' : ''}${percent}%`
 }
 
 function finite(value: number | undefined, fallback: number): number {

@@ -469,7 +469,7 @@ export function startRuleRun(input: {
         if (rules.length === 0 || !(mark > 0)) return
         for (const lot of [...lots]) {
           const pct = profitPct(lot, mark)
-          const hit = rules.find((rule) => !rule.signal && rule.scope === 'lot' && rule.percent != null && (rule.kind === 'stopLoss' ? pct <= -rule.percent : pct >= rule.percent))
+          const hit = rules.find((rule) => !rule.signal && rule.scope === 'lot' && rule.percent != null && pnlReached(pct, rule.kind, rule.percent))
           if (!hit) continue
           const taken = takeLot(lots, lot)
           if (!taken) continue
@@ -481,7 +481,7 @@ export function startRuleRun(input: {
           for (const side of ['short', 'long'] as const) {
             const book = lots.filter((lot) => lot.side === side)
             const pct = bookProfitPct(book, mark)
-            if (pct == null || (rule.kind === 'stopLoss' ? pct > -rule.percent : pct < rule.percent)) continue
+            if (pct == null || !pnlReached(pct, rule.kind, rule.percent)) continue
             const position = positionOf(book)
             if (!position) continue
             const taken = consumeSide(lots, side, position.quantity)
@@ -621,15 +621,24 @@ function positionOf(lots: Lot[]) {
   }
 }
 
+function pnlReached(profit: number, kind: 'takeProfit' | 'stopLoss', percent: number): boolean {
+  const target = percent < 0 || kind !== 'stopLoss' ? percent : -percent
+  return target < 0 ? profit <= target : profit >= target
+}
+
+function thresholdReached(profit: number, percent: number): boolean {
+  return percent < 0 ? profit <= percent : profit >= percent
+}
+
 function pnlOn(leaf: Leaf, mark: number, lots: Lot[]): boolean {
   if (leaf.type !== 'pnl' || lots.length === 0 || !(mark > 0)) return false
-  if (leaf.scope === 'lot') return profitPct(lots[lots.length - 1], mark) >= leaf.percent
+  if (leaf.scope === 'lot') return thresholdReached(profitPct(lots[lots.length - 1], mark), leaf.percent)
   const position = positionOf(lots)
   if (!position) return false
   const move = ((mark - position.entryPrice) / position.entryPrice) * 100
   const sides = new Set(lots.map((lot) => lot.side))
-  if (sides.size === 1 && lots[0].side === 'short') return -move >= leaf.percent
-  return move >= leaf.percent
+  const profit = sides.size === 1 && lots[0].side === 'short' ? -move : move
+  return thresholdReached(profit, leaf.percent)
 }
 
 function profitPct(lot: Lot, mark: number): number {

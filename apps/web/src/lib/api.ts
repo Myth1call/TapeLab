@@ -83,23 +83,8 @@ export interface PoolSearchHit {
 }
 
 export interface TapeoutStatus {
-  chainId: number
   blockNumber: string
-  factory: string
   cpuCount: string
-  factorySealed: boolean
-  implementation: string
-  implementationMatchesTap02: boolean
-  referenceProcessor: string
-  referenceCircuitId: string
-  referenceNetlist: string
-  referenceMatchesDocumentedAnd: boolean
-  referenceInfo: { nIn: number; nOut: number; nState: number; gateCount: number }
-  andTruthTable: { input: number; output: number }[]
-  tapeoutFeeWei: string | null
-  tapeoutFeeError: string | null
-  isCpu: boolean
-  note: string
 }
 
 export interface ProcessorInfo {

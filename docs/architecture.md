@@ -4,7 +4,7 @@ TapeLab is a workspace with a React client, a Hono API, and two shared TypeScrip
 
 ```text
 apps/web        Builder, dashboard, results, wallet
-apps/api        HTTP API, Binance provider, Prisma
+apps/api        HTTP API, OKX provider, Prisma
 packages/strategy-core
                 Indicators, graph → Strategy IR, NAND compiler, trade simulator
 packages/tapeout
@@ -30,7 +30,7 @@ The simulator never sees a future candle. A signal at the close of candle `i` is
 
 ## Data
 
-`BinanceDataProvider` calls the public klines endpoint. No user API key. Pages of 1,000 candles are requested with backoff on HTTP 429, 418 and 5xx. Another provider can implement `DataProvider` and be registered beside it.
+`OkxDataProvider` calls the public OKX candle history. No user API key. Pages of 300 candles walk backward with `after`, and HTTP 429 or OKX rate-limit code 50011 retries with backoff. Uniswap pool candles use a separate provider. Another provider can implement `DataProvider` and be registered beside it.
 
 Runs are capped at 3,000 candles. TapeOut mode is capped at 1,500 because each warmed-up candle is an `eth_call`, batched but still limited by RPC time and gas.
 

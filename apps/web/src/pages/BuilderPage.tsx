@@ -48,7 +48,7 @@ import { useBuilderStore, type StrategyFlowNode } from '@/stores/builder'
 
 const nodeTypes = Object.fromEntries(BLOCK_TYPES.map((type) => [type, StrategyNode])) as NodeTypes
 const VENUE_LABELS: { id: Venue; label: string }[] = [
-  { id: 'binance', label: 'Binance' },
+  { id: 'okx', label: 'OKX' },
   { id: 'uniswap', label: 'Uniswap' },
 ]
 
@@ -225,7 +225,7 @@ function BuilderWorkspace() {
         <select
           aria-label="Venue"
           className="h-7 rounded-md border border-ink-700 bg-black px-2 text-sm text-white outline-none focus:border-white"
-          value={store.settings.venue ?? 'binance'}
+          value={store.settings.venue ?? 'okx'}
           onChange={(event) => {
             const venue = event.target.value as Venue
             store.setSettings({ venue, symbol: defaultMarket(venue).id, symbolLabel: null })
@@ -483,10 +483,10 @@ function BlockSettings({ node }: { node: StrategyFlowNode }) {
       {node.type === 'pnl' && (
         <ScopePercent
           scope={data.pnlScope ?? 'position'}
-          percent={Math.abs(data.value ?? 5)}
-          note="Lot watches every open trade on its own. Only a trade that reaches this percent is closed. Position watches the average of every open trade on that side and closes them together. Connect this block to Take Profit or Stop Loss."
+          percent={data.value ?? 5}
+          note="Lot watches every open trade on its own. Only a trade that reaches this percent is closed. Position watches the average of every open trade on that side and closes them together. A positive percent is profit. A negative percent is a loss. Connect this block to Take Profit or Stop Loss."
           onScope={(pnlScope) => update(node.id, { pnlScope })}
-          onPercent={(value) => update(node.id, { value: Math.abs(value) })}
+          onPercent={(value) => update(node.id, { value })}
         />
       )}
       {(node.type === 'takeProfit' || node.type === 'stopLoss') && (
@@ -643,17 +643,53 @@ function ScopePercent({
         <button className={scope === 'lot' ? 'text-white' : 'text-mist hover:text-white'} onClick={() => onScope('lot')}>Lot</button>
         <button className={scope === 'position' ? 'text-white' : 'text-mist hover:text-white'} onClick={() => onScope('position')}>Position</button>
       </div>
-      <NumberField label="Percent" value={percent} step="0.1" onChange={onPercent} />
+      <NumberField label="Percent" value={percent} step="0.1" signed onChange={onPercent} />
       <p className="mt-2 leading-5">{note}</p>
     </div>
   )
 }
 
-function NumberField({ label, value, onChange, step = '1' }: { label: string; value: number; onChange: (value: number) => void; step?: string }) {
+function NumberField({
+  label,
+  value,
+  onChange,
+  step = '1',
+  signed = false,
+}: {
+  label: string
+  value: number
+  onChange: (value: number) => void
+  step?: string
+  signed?: boolean
+}) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const shown = draft ?? (Number.isFinite(value) ? String(value) : '')
   return (
     <label className="block text-xs text-mist">
       {label}
-      <Input className="mt-1" type="number" step={step} value={value} onChange={(event) => onChange(Number(event.target.value))} />
+      <Input
+        className="mt-1"
+        type={signed ? 'text' : 'number'}
+        inputMode="decimal"
+        step={signed ? undefined : step}
+        value={shown}
+        onFocus={() => {
+          if (signed) setDraft(Number.isFinite(value) ? String(value) : '')
+        }}
+        onBlur={() => setDraft(null)}
+        onChange={(event) => {
+          const raw = event.target.value
+          if (!signed) {
+            onChange(Number(raw))
+            return
+          }
+          if (!/^-?\d*\.?\d*$/.test(raw)) return
+          setDraft(raw)
+          if (raw === '' || raw === '-' || raw === '.' || raw === '-.') return
+          const next = Number(raw)
+          if (Number.isFinite(next)) onChange(next)
+        }}
+      />
     </label>
   )
 }
