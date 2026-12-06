@@ -12,6 +12,7 @@ import {
   type SizeMode,
   type FlowEdge,
   type FlowNode,
+  type PriceSource,
 } from '@tapelab/strategy-core'
 import { processorAbi } from '@tapelab/tapeout/abi'
 import { xLayer } from '@tapelab/tapeout/chain'
@@ -409,13 +410,23 @@ function BlockSettings({ node }: { node: StrategyFlowNode }) {
     'macd',
   ].includes(node.type)
 
-  const comparable = [
-    'rsi',
-    'sma',
-    'ema',
-    'volume',
-    'macd',
-  ].includes(node.type)
+  const legacyRsi =
+    node.type === 'rsi' &&
+    (
+      Boolean(data.operator) ||
+      edges.some(
+        (edge) =>
+          edge.source === node.id &&
+          (
+            edge.sourceHandle == null ||
+            edge.sourceHandle === 'out'
+          ),
+      )
+    )
+
+  const comparable =
+    ['sma', 'ema', 'volume', 'macd'].includes(node.type) ||
+    legacyRsi
 
   const interval = data.interval ?? fallback
 
@@ -531,6 +542,9 @@ function BlockSettings({ node }: { node: StrategyFlowNode }) {
         </div>
       )}
 
+
+
+
       {/* Volume type */}
       {node.type === 'volume' && (
         <div className="space-y-2">
@@ -622,7 +636,7 @@ function BlockSettings({ node }: { node: StrategyFlowNode }) {
 
           <NumericInput
             key={`${node.id}-period`}
-            value={data.period}
+            value={data.period === 0 ? undefined : data.period}
             integer
             min={node.type === 'rsi' ? 2 : 1}
             onChange={(period) =>
@@ -633,6 +647,102 @@ function BlockSettings({ node }: { node: StrategyFlowNode }) {
           />
         </div>
       )}
+
+
+      {/* RSI settings */}
+      {node.type === 'rsi' && (
+        <>
+          <div className="space-y-2">
+
+            <FieldLabel
+              label="Source"
+              hint="Price source used to calculate RSI."
+            />
+
+            <select
+              className={selectClass}
+              value={data.source ?? 'close'}
+              onChange={(event) =>
+                update(node.id, {
+                  source:
+                    event.target.value as PriceSource,
+                })
+              }
+            >
+              <option value="close">Close</option>
+              <option value="open">Open</option>
+              <option value="high">High</option>
+              <option value="low">Low</option>
+              <option value="hl2">HL2</option>
+              <option value="hlc3">HLC3</option>
+              <option value="ohlc4">OHLC4</option>
+            </select>
+          </div>
+
+          <div className="space-y-2">
+
+            <FieldLabel
+              label="Overbought"
+              hint="RSI level above which the overbought output becomes true."
+            />
+
+            <NumericInput
+              key={`${node.id}-overbought`}
+              value={
+                data.overbought === -1
+                  ? undefined
+                  : data.overbought ?? 70
+              }
+              min={0}
+              max={100}
+              onChange={(overbought) =>
+                update(node.id, {
+                  overbought: overbought ?? -1,
+                })
+              }
+            />
+          </div>
+
+          <div className="space-y-2">
+
+            <FieldLabel
+              label="Oversold"
+              hint="RSI level below which the oversold output becomes true."
+            />
+
+            <NumericInput
+              key={`${node.id}-oversold`}
+              value={
+                data.oversold === -1
+                  ? undefined
+                  : data.oversold ?? 30
+              }
+              min={0}
+              max={100}
+              onChange={(oversold) =>
+                update(node.id, {
+                  oversold: oversold ?? -1,
+                })
+              }
+            />
+          </div>
+
+          {(
+            (data.oversold ?? 30) < 0 ||
+            (data.overbought ?? 70) < 0 ||
+            (data.overbought ?? 70) > 100 ||
+            (data.oversold ?? 30) >=
+              (data.overbought ?? 70)
+          ) && (
+            <p className="text-xs text-sell">
+              RSI levels must satisfy:
+              {' '}
+              0 ≤ Oversold &lt; Overbought ≤ 100.
+            </p>
+          )}
+        </>
+      )}
+
 
       {/* Price Change */}
       {node.type === 'priceChange' && (
@@ -1151,11 +1261,29 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   )
 }
 
-function validConnection(connection: Connection | Edge, nodes: StrategyFlowNode[], edges: Edge[]) {
-  const source = nodes.find((node) => node.id === connection.source)
-  const target = nodes.find((node) => node.id === connection.target)
+function validConnection(
+  connection: Connection | Edge,
+  nodes: StrategyFlowNode[],
+  edges: Edge[],
+) {
+  const source = nodes.find(
+    (node) => node.id === connection.source
+  )
+
+  const target = nodes.find(
+    (node) => node.id === connection.target
+  )
+
   if (!source || !target) return false
-  return connectionError(toFlowNode(source), toFlowNode(target), connection.targetHandle ?? null, toFlowEdges(edges)) === null
+
+  return connectionError(
+    toFlowNode(source),
+    toFlowNode(target),
+    connection.targetHandle ?? null,
+    toFlowEdges(edges),
+    toFlowNodes(nodes),
+    connection.sourceHandle,
+  ) === null
 }
 
 function toFlowNode(node: StrategyFlowNode): FlowNode {

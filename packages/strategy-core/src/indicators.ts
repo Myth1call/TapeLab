@@ -1,4 +1,4 @@
-import { INTERVALS, type Candle, type CandleBook, type Interval, type SeriesRef } from './types'
+import { INTERVALS, type Candle, type CandleBook, type Interval, type SeriesRef, type PriceSource } from './types'
 
 export const INTERVAL_MS: Record<Interval, number> = {
   '15m': 15 * 60 * 1000,
@@ -156,6 +156,44 @@ export function seriesKey(series: SeriesRef): string {
   return JSON.stringify(series)
 }
 
+export function getPriceSource(
+  candle: Candle,
+  source: PriceSource = 'close',
+): number {
+  switch (source) {
+    case 'open':
+      return candle.open
+
+    case 'high':
+      return candle.high
+
+    case 'low':
+      return candle.low
+
+    case 'hl2':
+      return (candle.high + candle.low) / 2
+
+    case 'hlc3':
+      return (
+        candle.high +
+        candle.low +
+        candle.close
+      ) / 3
+
+    case 'ohlc4':
+      return (
+        candle.open +
+        candle.high +
+        candle.low +
+        candle.close
+      ) / 4
+
+    case 'close':
+    default:
+      return candle.close
+  }
+}
+
 export function computeSeries(series: SeriesRef, candles: Candle[]): (number | null)[] {
   const closes = candles.map((candle) => candle.close)
   switch (series.indicator) {
@@ -184,8 +222,16 @@ export function computeSeries(series: SeriesRef, candles: Candle[]): (number | n
 
       return Array(candles.length).fill(null)
     }
-    case 'RSI':
-      return rsi(closes, series.period ?? 14)
+    case 'RSI': {
+      const values = candles.map((candle) =>
+        getPriceSource(
+          candle,
+          series.source ?? 'close',
+        )
+      )
+
+      return rsi(values, series.period ?? 14)
+    }
     case 'SMA':
       return sma(closes, series.period ?? 20)
     case 'EMA':

@@ -147,8 +147,12 @@ function describeSeries(series: SeriesRef): string {
 
 function seriesLabel(series: SeriesRef): string {
   switch (series.indicator) {
-    case 'RSI':
-      return `RSI(${series.period ?? 14})`
+    case 'RSI': {
+      const period = series.period ?? 14
+      const source = series.source ?? 'close'
+
+      return `RSI(${period}, ${source.toUpperCase()})`
+    }
     case 'SMA':
       return `SMA(${series.period ?? 20})`
     case 'EMA':

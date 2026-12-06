@@ -32,7 +32,7 @@ const CONDITION_OP: Record<string, CompareOp> = {
 export function defaultParams(type: BlockType): BlockParams {
   switch (type) {
     case 'rsi':
-      return { period: 14, operator: 'LESS_THAN', value: 30, interval: '1h' }
+      return { period: 14, source: 'close', overbought: 70, oversold: 30, interval: '1h', operator: null, }
     case 'sma':
       return { period: 50, operator: null, interval: '1h' }
     case 'ema':
@@ -95,6 +95,33 @@ export function blockTitle(type: BlockType): string {
 export function blockSubtitle(type: BlockType, data: BlockParams): string {
   if (INDICATORS.has(type)) {
     const interval = data.interval ? data.interval.toUpperCase() : ''
+    if (type === 'rsi') {
+      const period = data.period ?? 14
+      const source = data.source ?? 'close'
+
+      const periodLabel =
+        Number.isInteger(period) && period >= 2
+          ? String(period)
+          : '—'
+
+      if (data.operator) {
+        return [
+          `RSI(${periodLabel}) ${opSymbol(data.operator)} ${data.value ?? '—'}`,
+          interval,
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      }
+
+      return [
+        periodLabel,
+        source.toUpperCase(),
+        interval,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    }
+
     if (type === 'price') {
       const body = data.value != null
         ? `${data.value} USDT`
@@ -182,11 +209,54 @@ function opSymbol(op: CompareOp): string {
   return 'crosses below'
 }
 
-export function outputKind(node: FlowNode): 'series' | 'bool' | 'none' {
+export function outputKind(
+  node: FlowNode,
+  sourceHandle?: string | null,
+): 'series' | 'bool' | 'none' {
+  if (
+    node.type === 'buy' ||
+    node.type === 'sell' ||
+    node.type === 'hold'
+  ) {
+    return 'none'
+  }
+
+  if (node.type === 'rsi') {
+    if (sourceHandle === 'rsi') {
+      return 'series'
+    }
+
+    if (
+      sourceHandle === 'overbought' ||
+      sourceHandle === 'oversold'
+    ) {
+      return 'bool'
+    }
+
+    // Compatibility with old RSI blocks
+    if (
+      sourceHandle == null ||
+      sourceHandle === 'out'
+    ) {
+      return node.data.operator
+        ? 'bool'
+        : 'series'
+    }
+
+    return 'none'
+  }
+
   if (node.type === 'pnl') return 'bool'
-  if (node.type === 'buy' || node.type === 'sell' || node.type === 'hold') return 'none'
-  if (CONDITIONS.has(node.type) || LOGIC.has(node.type)) return 'bool'
+
+  if (
+    CONDITIONS.has(node.type) ||
+    LOGIC.has(node.type)
+  ) {
+    return 'bool'
+  }
+
   if (node.type === 'price') return 'series'
+
   return node.data.operator ? 'bool' : 'series'
 }
 
@@ -195,9 +265,11 @@ export function connectionError(
   target: FlowNode,
   targetHandle: string | null,
   existing: FlowEdge[],
+  nodes: FlowNode[] = [],
+  sourceHandle?: string | null,
 ): string | null {
   if (source.id === target.id) return 'A block cannot connect to itself'
-  const produced = outputKind(source)
+  const produced = outputKind(source, sourceHandle)
   if (produced === 'none') return `${blockTitle(source.type)} has no output`
   const handle = targetHandle ?? ''
   const expected = expectedInput(target, handle)
@@ -236,6 +308,55 @@ export interface CompileFailure {
 
 export type CompileResult = CompileSuccess | CompileFailure
 
+function rsiOutputCondition(
+  node: FlowNode,
+  sourceHandle: string | null | undefined,
+  errors: string[],
+  fallbackInterval: Interval,
+): ConditionLeaf | null {
+  if (
+    sourceHandle !== 'overbought' &&
+    sourceHandle !== 'oversold'
+  ) {
+    return null
+  }
+
+  const isOverbought =
+    sourceHandle === 'overbought'
+
+  const threshold = isOverbought
+    ? node.data.overbought ?? 70
+    : node.data.oversold ?? 30
+
+  if (
+    !Number.isFinite(threshold) ||
+    threshold < 0 ||
+    threshold > 100
+  ) {
+    errors.push('RSI threshold must be between 0 and 100.')
+    return null
+  }
+
+  return {
+    type: 'condition',
+
+    left: seriesFrom(
+      node,
+      errors,
+      fallbackInterval,
+    ),
+
+    operator: isOverbought
+      ? 'GREATER_THAN'
+      : 'LESS_THAN',
+
+    right: {
+      type: 'number',
+      value: threshold,
+    },
+  }
+}
+
 export function compileGraph(nodes: FlowNode[], edges: FlowEdge[], name: string, fallbackInterval: Interval = '1h'): CompileResult {
   const errors: string[] = []
   const warnings: string[] = []
@@ -260,20 +381,51 @@ export function compileGraph(nodes: FlowNode[], edges: FlowEdge[], name: string,
       errors.push('A connection points at a missing block.')
       continue
     }
-    const message = connectionError(source, target, edge.targetHandle ?? null, edges.filter((item) => item.id !== edge.id))
+    const message = connectionError(
+      source,
+      target,
+      edge.targetHandle ?? null,
+      edges.filter((item) => item.id !== edge.id),
+      nodes,
+      edge.sourceHandle,
+    )
     if (message) errors.push(message)
   }
 
   if (errors.length > 0) return { ok: false, errors: unique(errors), warnings }
 
   const visiting = new Set<string>()
-  const buildExpr = (node: FlowNode): Expr | null => {
+  const buildExpr = (
+    node: FlowNode,
+    sourceHandle?: string | null,
+  ): Expr | null => {
     if (visiting.has(node.id)) {
       errors.push('The strategy contains a cycle.')
       return null
     }
     visiting.add(node.id)
     try {
+      if (node.type === 'rsi') {
+        if (
+          sourceHandle === 'overbought' ||
+          sourceHandle === 'oversold'
+        ) {
+          return rsiOutputCondition(
+            node,
+            sourceHandle,
+            errors,
+            fallbackInterval,
+          )
+        }
+
+        if (sourceHandle === 'rsi') {
+          errors.push(
+            'RSI series must be connected to a comparison block.'
+          )
+
+          return null
+        }
+      }
       if (node.type === 'pnl') {
         const percent = Math.abs(Number(node.data.value ?? 5))
         if (!(percent > 0)) errors.push('PnL percent must be greater than 0.')
@@ -294,9 +446,19 @@ export function compileGraph(nodes: FlowNode[], edges: FlowEdge[], name: string,
       if (CONDITIONS.has(node.type)) return conditionFrom(node, byId, edges, errors, fallbackInterval)
       if (node.type === 'and' || node.type === 'or' || node.type === 'not') {
         const inputs = incoming(edges, node.id, 'in')
-          .map((edge) => byId.get(edge.source))
-          .filter((item): item is FlowNode => Boolean(item))
-          .map((item) => buildExpr(item))
+          .map((edge) => {
+            const source = byId.get(edge.source)
+
+            if (!source) {
+              errors.push('Logic input is missing.')
+              return null
+            }
+
+            return buildExpr(
+              source,
+              edge.sourceHandle,
+            )
+          })
         if (node.type === 'not' && inputs.length !== 1) errors.push('NOT needs exactly one input.')
         if ((node.type === 'and' || node.type === 'or') && inputs.length < 2) errors.push(`${blockTitle(node.type)} needs at least two inputs.`)
         if (inputs.some((input) => input == null)) return null
@@ -339,19 +501,40 @@ function exprFromAction(
   byId: Map<string, FlowNode>,
   edges: FlowEdge[],
   errors: string[],
-  buildExpr: (node: FlowNode) => Expr | null,
+  buildExpr: (
+    node: FlowNode,
+    sourceHandle?: string | null,
+  ) => Expr | null,
 ): Expr | null {
-  const links = incoming(edges, action.id, 'in')
+  const links = incoming(
+    edges,
+    action.id,
+    'in',
+  )
+
   if (links.length !== 1) {
-    errors.push(`${blockTitle(action.type)} needs exactly one input.`)
+    errors.push(
+      `${blockTitle(action.type)} needs exactly one input.`
+    )
+
     return null
   }
-  const source = byId.get(links[0].source)
+
+  const edge = links[0]
+  const source = byId.get(edge.source)
+
   if (!source) {
-    errors.push(`${blockTitle(action.type)} input is missing.`)
+    errors.push(
+      `${blockTitle(action.type)} input is missing.`
+    )
+
     return null
   }
-  return buildExpr(source)
+
+  return buildExpr(
+    source,
+    edge.sourceHandle,
+  )
 }
 
 function conditionFrom(
@@ -369,7 +552,13 @@ function conditionFrom(
     return null
   }
   const leftNode = byId.get(aLinks[0].source)
-  if (!leftNode || outputKind(leftNode) !== 'series') {
+  if (
+    !leftNode ||
+    outputKind(
+      leftNode,
+      aLinks[0].sourceHandle,
+    ) !== 'series'
+  ) {
     errors.push(`${blockTitle(node.type)} input A must be a price series.`)
     return null
   }
@@ -380,7 +569,13 @@ function conditionFrom(
   }
   if (bLinks.length === 1) {
     const rightNode = byId.get(bLinks[0].source)
-    if (!rightNode || outputKind(rightNode) !== 'series') {
+    if (
+      !rightNode ||
+      outputKind(
+        rightNode,
+        bLinks[0].sourceHandle,
+      ) !== 'series'
+    ) {
       errors.push(`${blockTitle(node.type)} input B must be a price series.`)
       return null
     }
@@ -436,9 +631,52 @@ function seriesFrom(node: FlowNode, errors: string[], fallbackInterval: Interval
   const interval = blockInterval(data, fallbackInterval)
   switch (node.type) {
     case 'rsi': {
-      const period = finite(data.period, 14)
-      if (period < 2) errors.push('RSI period must be at least 2.')
-      return { indicator: 'RSI', period, interval }
+      const period = data.period ?? 14
+      const overbought = data.overbought ?? 70
+      const oversold = data.oversold ?? 30
+      const source = data.source ?? 'close'
+
+      if (
+        !Number.isInteger(period) ||
+        period < 2
+      ) {
+        errors.push(
+          'RSI period must be an integer of at least 2.'
+        )
+      }
+
+      if (
+        !Number.isFinite(overbought) ||
+        !Number.isFinite(oversold) ||
+        oversold < 0 ||
+        overbought > 100 ||
+        oversold >= overbought
+      ) {
+        errors.push(
+          'RSI levels must satisfy 0 <= Oversold < Overbought <= 100.'
+        )
+      }
+
+      const sources = [
+        'close',
+        'open',
+        'high',
+        'low',
+        'hl2',
+        'hlc3',
+        'ohlc4',
+      ]
+
+      if (!sources.includes(source)) {
+        errors.push('Invalid RSI price source.')
+      }
+
+      return {
+        indicator: 'RSI',
+        period,
+        interval,
+        source,
+      }
     }
     case 'sma': {
       const period = finite(data.period, 50)
